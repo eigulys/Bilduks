@@ -19,6 +19,15 @@
     <VColour name="EditorAltDarkest" colour="#2D465A" />
     <VColour name="EditorAltMedium" colour="#41637E" />
     <VColour name="EditorAltBrightest" colour="#8ACAFF" />
+    <VColour name="WaveFill" colour="#E2E7EA" />
+    <VColour name="WaveAltFill" colour="#C1C9D3" />
+    <VColour name="WaveLine" colour="#676E72" />
+    <VColour name="WaveLineDisabled" colour="#BABCBD" />
+    <VColour name="WaveLineLooping" colour="#4A4E4E" />
+    <VColour name="WaveLight" colour="#DAE0E4" />
+    <VColour name="WaveMarker" colour="#EDF1F2" />
+    <VColour name="WaveLoopMarker" colour="#73ACDB" />
+    <VColour name="WaveEnvelope" colour="#73ACDB" />
     <VColour name="PanelDarkestAlpha075" colour="PanelDarkest" modifier="alpha=0.75" />
     <VColour name="PanelDarkAlpha07" colour="PanelDark" modifier="alpha=0.7" />
     <VColour name="PanelDarkAlpha09" colour="PanelDark" modifier="alpha=0.9" />
