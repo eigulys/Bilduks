@@ -17,6 +17,9 @@ required-features = ["standalone"]
 
 [features]
 standalone = ["nih_plug/standalone", "dreist-host/audio", "dreist-host/midi"]
+# FL Studio drop-in build: present the original instrument's name/vendor so FL
+# groups this VST3 with the original's VST2 entry (see docs/COMPATIBILITY.md).
+geist2-compat = []
 
 [dependencies]
 dreist-dsp.workspace = true

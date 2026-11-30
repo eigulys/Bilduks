@@ -251,8 +251,8 @@ const SUB_NAMES: [&str; SUB_PORTS] = [
 ];
 
 impl Plugin for DreistPlugin {
-    const NAME: &'static str = "Dreist";
-    const VENDOR: &'static str = "Dreist";
+    const NAME: &'static str = profile::PLUGIN_NAME;
+    const VENDOR: &'static str = profile::PLUGIN_VENDOR;
     const URL: &'static str = "";
     const EMAIL: &'static str = "";
     const VERSION: &'static str = match option_env!("BUILD_VERSION") {
@@ -616,6 +616,11 @@ impl ClapPlugin for DreistPlugin {
 }
 
 impl Vst3Plugin for DreistPlugin {
+    // The compat build uses a distinct class ID so it can coexist with the
+    // default Dreist VST3 in the same host (FL Studio groups it by name).
+    #[cfg(feature = "geist2-compat")]
+    const VST3_CLASS_ID: [u8; 16] = *b"Geist2CompatDrum";
+    #[cfg(not(feature = "geist2-compat"))]
     const VST3_CLASS_ID: [u8; 16] = *b"DreistRsDrumSmp1";
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[Vst3SubCategory::Instrument, Vst3SubCategory::Drum, Vst3SubCategory::Sampler];
 }

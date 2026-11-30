@@ -17,6 +17,21 @@ pub fn install() {
     dreist_formats::profile::install(&DREIST);
 }
 
+/// Plugin identity shown to the host. The `geist2-compat` build presents the
+/// original instrument's name/vendor so FL Studio groups this VST3 with the
+/// original's VST2 entry and loads it in the original's place. These are legacy
+/// identity names; upstream centralizes such names in `dreist_formats::legacy`
+/// (move them there once `commons` is forked).
+#[cfg(feature = "geist2-compat")]
+pub const PLUGIN_NAME: &str = "Geist2";
+#[cfg(not(feature = "geist2-compat"))]
+pub const PLUGIN_NAME: &str = "Dreist";
+
+#[cfg(feature = "geist2-compat")]
+pub const PLUGIN_VENDOR: &str = "FXpansion";
+#[cfg(not(feature = "geist2-compat"))]
+pub const PLUGIN_VENDOR: &str = "Dreist";
+
 #[cfg(test)]
 mod tests {
     #[test]
