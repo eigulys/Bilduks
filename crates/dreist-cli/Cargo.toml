@@ -29,5 +29,9 @@ path = "src/stemfit.rs"
 name = "dreist-bands"
 path = "src/bands.rs"
 
+[[bin]]
+name = "dreist-flp"
+path = "src/flp.rs"
+
 [lints]
 workspace = true
