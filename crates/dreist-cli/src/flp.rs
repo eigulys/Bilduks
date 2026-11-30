@@ -1,6 +1,10 @@
-//! `dreist-flp <file.flp> [out_dir]`: extract the legacy instrument's presets
-//! saved inside an FL Studio project as standalone `.geist` documents, which
-//! the editor then opens directly.
+//! `dreist-flp <file.flp|dir> [out_dir]`: extract the legacy instrument's
+//! presets saved inside FL Studio projects as standalone `.geist` documents,
+//! which the editor then opens directly.
+//!
+//! With a file, writes the presets to `out_dir` (default: beside the `.flp`).
+//! With a directory, walks it recursively and writes each project's presets
+//! beside its own `.flp`, skipping projects that do not use the instrument.
 //!
 //! FL Studio stores each plugin instance's state chunk in the `.flp`. The
 //! legacy instrument's chunk is a plain XML project document (`<root
@@ -15,45 +19,89 @@ use dreist_formats::{Node, Project};
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
-    let Some(flp) = args.next() else {
-        eprintln!("usage: dreist-flp <file.flp> [out_dir]");
+    let Some(target) = args.next() else {
+        eprintln!("usage: dreist-flp <file.flp|dir> [out_dir]");
         return ExitCode::FAILURE;
     };
-    let flp = PathBuf::from(flp);
-    let out_dir = args.next().map(PathBuf::from).unwrap_or_else(|| flp.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(".")));
-    let data = match std::fs::read(&flp) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("{}: {e}", flp.display());
-            return ExitCode::FAILURE;
+    let target = PathBuf::from(target);
+    let out_arg = args.next().map(PathBuf::from);
+    if target.is_dir() {
+        return scan_dir(&target);
+    }
+    let out_dir = out_arg.unwrap_or_else(|| target.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(".")));
+    match extract_to(&target, &out_dir) {
+        Ok(0) => {
+            eprintln!("{}: no legacy project documents found", target.display());
+            ExitCode::FAILURE
         }
-    };
-    let docs = extract_documents(&data);
-    if docs.is_empty() {
-        eprintln!("{}: no legacy project documents found", flp.display());
-        return ExitCode::FAILURE;
+        Ok(_) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{}: {e}", target.display());
+            ExitCode::FAILURE
+        }
     }
-    if let Err(e) = std::fs::create_dir_all(&out_dir) {
-        eprintln!("{}: {e}", out_dir.display());
-        return ExitCode::FAILURE;
-    }
-    let stem = flp.file_stem().and_then(|s| s.to_str()).unwrap_or("project");
-    let mut failed = false;
-    for (i, doc) in docs.iter().enumerate() {
-        let name = format!("{stem}_geist_{i}.geist");
-        let path = out_dir.join(&name);
-        match std::fs::write(&path, doc) {
-            Ok(()) => {
-                let summary = Project::from_node(Node::parse(doc).expect("validated")).expect("validated");
-                println!("{}: {} engines, {} audio files, tempo {:?}", name, summary.engines.len(), summary.audio_files.len(), summary.tempo);
+}
+
+/// Walk a folder recursively, extracting presets beside each `.flp` that uses
+/// the instrument. Returns failure only if a read/write errored.
+fn scan_dir(root: &Path) -> ExitCode {
+    let mut flps = Vec::new();
+    collect_flps(root, &mut flps);
+    flps.sort();
+    let (mut scanned, mut with_presets, mut written, mut errors) = (0, 0, 0, 0);
+    for flp in &flps {
+        scanned += 1;
+        let out_dir = flp.parent().unwrap_or(root);
+        match extract_to(flp, out_dir) {
+            Ok(0) => {}
+            Ok(n) => {
+                with_presets += 1;
+                written += n;
             }
             Err(e) => {
-                eprintln!("{}: {e}", path.display());
-                failed = true;
+                eprintln!("{}: {e}", flp.display());
+                errors += 1;
             }
         }
     }
-    if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+    println!("scanned {scanned} .flp: {with_presets} with legacy presets, {written} .geist written");
+    if errors > 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+}
+
+/// Collect `.flp` files (case-insensitive) under `dir`, without following
+/// directory symlinks.
+fn collect_flps(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        let path = entry.path();
+        if ft.is_dir() {
+            collect_flps(&path, out);
+        } else if ft.is_file() && path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("flp")) {
+            out.push(path);
+        }
+    }
+}
+
+/// Extract a single project's presets into `out_dir`; returns how many were
+/// written (0 when the project does not use the instrument).
+fn extract_to(flp: &Path, out_dir: &Path) -> Result<usize, std::io::Error> {
+    let data = std::fs::read(flp)?;
+    let docs = extract_documents(&data);
+    if docs.is_empty() {
+        return Ok(0);
+    }
+    std::fs::create_dir_all(out_dir)?;
+    let stem = flp.file_stem().and_then(|s| s.to_str()).unwrap_or("project");
+    let mut written = 0;
+    for (i, doc) in docs.iter().enumerate() {
+        let path = out_dir.join(format!("{stem}_geist_{i}.geist"));
+        std::fs::write(&path, doc)?;
+        let summary = Project::from_node(Node::parse(doc).expect("validated")).expect("validated");
+        println!("{}: {} engines, {} audio files, tempo {:?}", path.display(), summary.engines.len(), summary.audio_files.len(), summary.tempo);
+        written += 1;
+    }
+    Ok(written)
 }
 
 /// The legacy instrument's project documents embedded in a `.flp`: plain XML
@@ -121,5 +169,20 @@ mod tests {
         flp.extend_from_slice(b"\0\0");
         flp.extend_from_slice(DOC.as_bytes());
         assert_eq!(extract_documents(&flp).len(), 2);
+    }
+
+    #[test]
+    fn collects_flp_recursively_case_insensitive() {
+        let dir = std::env::temp_dir().join(format!("dreist_flp_test_{}", std::process::id()));
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(dir.join("a.flp"), b"x").unwrap();
+        std::fs::write(sub.join("b.FLP"), b"x").unwrap();
+        std::fs::write(dir.join("c.txt"), b"x").unwrap();
+        let mut found = Vec::new();
+        collect_flps(&dir, &mut found);
+        found.sort();
+        assert_eq!(found.len(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
