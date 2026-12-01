@@ -12,7 +12,8 @@
 //! - The blackout overlay (`SongPanelBlackoutPanelStyle`) covers the tracks
 //!   while song mode is off.
 //!
-//! Edits post `e_songAddPart` 0x119 [track] [start, length, pattern],
+//! Edits swap prepared tracks to insert parts (the raw-message form is
+//! `e_songAddPart` 0x119 [track] [start, length, pattern]) and post
 //! `e_songDeletePart` 0x11a [track] [time] and `e_songSetActive` 0x117
 //! (payloads are objects in the original; the port uses QN times).
 
@@ -746,10 +747,16 @@ impl SongPanel {
                             return true;
                         }
                         let Some(p) = hit else {
-                            // Empty space: a new default part (op 10).
+                            // Empty space: a new default part (op 10), inserted as a
+                            // prepared track swap so the audio thread never grows.
                             let len = pattern_qn(model, track, self.insert_pattern);
                             let start = (qn / len.max(0.25)).floor() * len.max(0.25);
-                            out.push(msg(id::SONG_ADD_PART, &[track as i32], &[start as f32, len as f32, self.insert_pattern as f32]));
+                            let mut parts = song.tracks.get(track).cloned().unwrap_or_default();
+                            let part = SongPart { start, length: len.max(0.25), pattern: self.insert_pattern, phase: 0.0, mute: false };
+                            parts.retain(|p| p.end() <= part.start || p.start >= part.end());
+                            parts.push(part);
+                            parts.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap_or(std::cmp::Ordering::Equal));
+                            out.push(Command::SongTracks(Box::new(vec![(track, parts)])));
                             self.selected.clear();
                             self.selected.insert((track, key(start)));
                             return true;
