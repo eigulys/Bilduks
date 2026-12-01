@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use dreist_formats::model::samples_dir;
+use dreist_formats::model::{resolve_sample, samples_dir};
 use dreist_formats::{Kit, Pad, Project};
 
 fn main() -> ExitCode {
@@ -45,7 +45,7 @@ fn print_pads(pads: &[Pad], samples: &Path, indent: &str) -> usize {
     for pad in pads {
         for l in &pad.layers {
             let file = l.audio_file.as_deref().unwrap_or("-");
-            let found = l.audio_file.as_ref().is_some_and(|f| samples.join(f).exists());
+            let found = l.audio_file.as_ref().is_some_and(|f| resolve_sample(samples, f).exists());
             if l.audio_file.is_some() && !found {
                 missing += 1;
             }
