@@ -737,18 +737,58 @@ fn subdirs(p: &Path) -> Vec<PathBuf> {
     v
 }
 
-/// The Drives category: the drive roots `A:` to `Z:` on Windows, else the
-/// mounted volumes under `/`.
+/// The Drives category on Windows: the drive roots `A:` to `Z:`, network
+/// drives among them.
+#[cfg(windows)]
 fn drives() -> Vec<(String, PathBuf)> {
-    if cfg!(windows) {
-        return (b'A'..=b'Z').map(|c| (format!("{}:", c as char), PathBuf::from(format!("{}:\\", c as char)))).filter(|(_, p)| p.is_dir()).collect();
-    }
+    (b'A'..=b'Z')
+        .filter_map(|c| {
+            let p = PathBuf::from(format!("{}:\\", c as char));
+            // A mapped network drive is listed without being asked for an
+            // answer: `is_dir` on a share that is not reachable waits for the
+            // SMB timeout (three of them held the editor's first frame for
+            // 21 s). Its contents wait for that when clicked.
+            (win::is_remote(&p) || p.is_dir()).then(|| (format!("{}:", c as char), p))
+        })
+        .collect()
+}
+
+/// The Drives category elsewhere: the mounted volumes under `/`.
+#[cfg(not(windows))]
+fn drives() -> Vec<(String, PathBuf)> {
     mounts(Path::new("/"), &std::env::var("USER").unwrap_or_default())
+}
+
+/// The drive roots on Windows.
+#[cfg(windows)]
+mod win {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    /// `GetDriveTypeW`: a network drive (the rest: fixed, removable, CD-ROM,
+    /// RAM disk, 0 unknown, 1 no root — the one this asks about).
+    const DRIVE_REMOTE: u32 = 4;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDriveTypeW(root_path_name: *const u16) -> u32;
+    }
+
+    /// Whether `root` is a network drive. The type comes from the local
+    /// mapping table, so an unreachable share answers at once, where
+    /// [`Path::is_dir`] would wait for it.
+    pub fn is_remote(root: &Path) -> bool {
+        let mut wide: Vec<u16> = root.as_os_str().encode_wide().collect();
+        wide.push(0);
+        // SAFETY: `wide` is a NUL-terminated UTF-16 path.
+        unsafe { GetDriveTypeW(wide.as_ptr()) == DRIVE_REMOTE }
+    }
 }
 
 /// The mounted volumes under `root`: macOS's `Volumes`, and Linux's
 /// `media/<user>`, `run/media/<user>`, `media` and `mnt` (each once, the
 /// user's own folder under `media` not as a volume).
+#[cfg(not(windows))]
 fn mounts(root: &Path, user: &str) -> Vec<(String, PathBuf)> {
     let mut v: Vec<PathBuf> = Vec::new();
     let user_media = root.join("media").join(user);
@@ -2441,6 +2481,7 @@ mod search_tests {
     /// Repro: Drives listed macOS's `/Volumes` only, so it stayed empty on
     /// Linux, where removable drives mount under `/media/<user>`,
     /// `/run/media/<user>`, `/media` or `/mnt`.
+    #[cfg(not(windows))]
     #[test]
     fn drives_list_the_linux_mounts() {
         let root = std::env::temp_dir().join(format!("dreist-drives-{}", std::process::id()));
@@ -2457,6 +2498,21 @@ mod search_tests {
     fn drives_list_the_windows_drive_roots() {
         let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
         assert!(drives().iter().any(|(n, p)| *n == system && p == Path::new(&format!("{system}\\"))), "{:?}", drives());
+    }
+
+    /// A mapped network drive whose share is unreachable (a laptop away from
+    /// its NAS, say) makes a plain `is_dir` on its root wait for the SMB
+    /// timeout: three of them held the editor's browser — and with it every
+    /// launch, the first frame included — for 21 s.
+    #[cfg(windows)]
+    #[test]
+    fn drives_do_not_wait_for_unreachable_network_drives() {
+        let t = std::time::Instant::now();
+        let found = drives();
+        let spent = t.elapsed();
+        assert!(spent < std::time::Duration::from_secs(2), "drives() took {spent:?}: {found:?}");
+        let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+        assert!(found.iter().any(|(n, _)| *n == system), "{found:?}");
     }
 
     #[test]
