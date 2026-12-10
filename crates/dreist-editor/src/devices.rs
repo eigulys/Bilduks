@@ -381,7 +381,7 @@ impl Devices {
                 true
             }
             // A row per wheel line.
-            UiEvent::Wheel { path, overload, dy } if overload.starts_with("DeviceTable:") => {
+            UiEvent::Wheel { path, overload, dy, .. } if overload.starts_with("DeviceTable:") => {
                 let table = overload["DeviceTable:".len()..].to_string();
                 let h = app.ctrl(path).map(|c| c.rect.h as f32).unwrap_or(0.0);
                 let n = self.rows(&table).len();

@@ -802,7 +802,7 @@ impl Slicer {
                 }
                 true
             }
-            UiEvent::Wheel { path, overload, dy } if self.mine(path) && overload == "SliceChopStepper" => {
+            UiEvent::Wheel { path, overload, dy, .. } if self.mine(path) && overload == "SliceChopStepper" => {
                 self.divisions = (self.divisions as i32 + dy.signum() as i32).clamp(1, 256) as u32;
                 self.reslice();
                 true
@@ -993,7 +993,7 @@ impl Slicer {
                 true
             }
             // Mouse wheel [re:207f1c]: the thumb moves 5 px.
-            UiEvent::Wheel { path, overload, dy } if self.mine(path) && overload == "WaveDisplayZoomSlider" => {
+            UiEvent::Wheel { path, overload, dy, .. } if self.mine(path) && overload == "WaveDisplayZoomSlider" => {
                 let Some(tw) = app.ctrl(path).map(|c| c.rect.w as f32) else { return false };
                 let (tx, thw) = self.zoom_thumb(tw);
                 let nx = (tx + if *dy > 0.0 { 5.0 } else { -5.0 }).clamp(0.0, (tw - thw).max(0.0));

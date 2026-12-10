@@ -734,7 +734,7 @@ impl Inspector {
             }
             // [re:7197ba]: ZoomIn ×2 / ×0.5 about the
             // sample under the mouse (its fraction of the file).
-            UiEvent::Wheel { path, overload, dy } if overload == "LayerWaveDisplay" => {
+            UiEvent::Wheel { path, overload, dy, .. } if overload == "LayerWaveDisplay" => {
                 let Some(w) = app.ctrl(path).map(|c| c.rect.w as f32) else { return false };
                 let Some((_, frames)) = self.layer_frames(model) else { return false };
                 let frames = self.layer_rate(model).map_or(frames, |r| self.span(model, frames, r) as u32);
@@ -803,7 +803,7 @@ impl Inspector {
                 true
             }
             // Wheel [re:207f1c]: the thumb moves 5 px.
-            UiEvent::Wheel { path, overload, dy } if overload == "WaveDisplayZoomSlider" && app.ctrl(path).is_some_and(|c| c.attr("layerZoom").is_some()) => {
+            UiEvent::Wheel { path, overload, dy, .. } if overload == "WaveDisplayZoomSlider" && app.ctrl(path).is_some_and(|c| c.attr("layerZoom").is_some()) => {
                 let Some(tw) = app.ctrl(path).map(|c| c.rect.w as f32) else { return false };
                 self.view = crate::zoomslider::clamp((self.view.0 + (if *dy > 0.0 { 5.0 } else { -5.0 }) / tw.max(1.0), self.view.1));
                 self.remember_view();
