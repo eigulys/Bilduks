@@ -19,7 +19,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 
 use dreist_engine::binding::id;
-use dreist_engine::peaks::PeaksCache;
+use dreist_engine::peaks::{Peaks, PeaksCache};
 use dreist_formats::LayerParam;
 use dreist_gui::app::{App, UiEvent};
 use dreist_gui::paint::{Painter, RectF};
@@ -1029,7 +1029,6 @@ impl Inspector {
         // [re:fe47ed]: the display spans the file, or longer to fit the
         // shown envelopes, the waveform then ending before the right edge.
         let span = self.span(model, pk.frames as u32, pk.rate);
-        let n = pk.left().len();
         let cols = w as usize;
         let (v0, vl) = self.view;
         let file_frac = span / pk.frames.max(1) as f32;
@@ -1040,8 +1039,6 @@ impl Inspector {
             if fa >= 1.0 {
                 break;
             }
-            let a = ((fa * n as f32) as usize).min(n - 1);
-            let b = ((fb * n as f32).ceil() as usize).max(a + 1).min(n);
             let frame = (fa * pk.frames as f32) as u32;
             let line = if frame < m.start || frame >= m.end {
                 disabled
@@ -1050,7 +1047,7 @@ impl Inspector {
             } else {
                 line
             };
-            let (lo, hi) = pk.left()[a..b].iter().fold((f32::MAX, f32::MIN), |(l0, h0), (l1, h1)| (l0.min(*l1), h0.max(*h1)));
+            let Some((lo, hi)) = column_range(pk, fa, fb) else { break };
             let y0 = wy + h / 2.0 - hi.clamp(-1.0, 1.0) * h / 2.0;
             let y1 = wy + h / 2.0 - lo.clamp(-1.0, 1.0) * h / 2.0;
             p.fill_rect(RectF::new(x as f32, y0, 1.0, (y1 - y0).max(1.0)), line);
@@ -1101,7 +1098,7 @@ impl Inspector {
                 _ => Vec::new(),
             };
             for (is_amp, y, ah) in areas {
-                let pts = envelope_points(model, e, pad, l, is_amp, &mode, start_t, end_t);
+                let pts = envelope_points(model, e, pad, l, is_amp, &mode, start_t, end_t, w);
                 let mut poly: Vec<(f32, f32)> = pts.iter().map(|&(t, v)| (x_of(t), y + ah * (1.0 - v.clamp(0.0, 1.0)))).collect();
                 if poly.len() < 2 {
                     continue;
@@ -1342,7 +1339,7 @@ fn env_drag_values(model: &Model, e: usize, p: usize, l: usize, amp: bool, handl
 /// [re:b1431d]: A, D to sustain, then hold
 /// in one-shot modes or sustain until the end marker in gated / looping
 /// modes, then the release), starting at the start marker.
-fn envelope_points(model: &Model, e: usize, p: usize, l: usize, amp: bool, mode: &str, start_t: f32, end_t: f32) -> Vec<(f32, f32)> {
+fn envelope_points(model: &Model, e: usize, p: usize, l: usize, amp: bool, mode: &str, start_t: f32, end_t: f32, width: f32) -> Vec<(f32, f32)> {
     use dreist_formats::LayerParam as LP;
     let lp = |a: LP, f: LP| model.layer_param(e, p, l, if amp { a } else { f });
     let params = dreist_dsp::envelope::EnvelopeParams {
@@ -1371,24 +1368,89 @@ fn envelope_points(model: &Model, e: usize, p: usize, l: usize, amp: bool, mode:
     let (a, d, hold, r) = (p4(params.attack) * 10.0, p4(params.decay) * 10.0, p4(params.hold) * 60.0, p4(params.release) * 15.0);
     let gated = matches!(mode, "Gated" | "Looping");
     let sustain_end = if gated { (start_t + a + d).max(end_t) - start_t } else { a + d + hold };
-    let total = (sustain_end + r).max(1e-3);
-    // Enough steps for a smooth curve.
-    let steps = 600usize;
-    let sr = steps as f32 / total;
-    let mut env = dreist_dsp::envelope::Envelope::new(sr);
-    env.initialize(&params, !gated, 1.0);
-    env.note_on();
-    let mut out = Vec::with_capacity(steps + 2);
-    let mut buf = [0.0f32; 1];
-    for i in 0..=steps {
-        let t = i as f32 / sr;
-        if gated && t >= sustain_end && i > 0 && (t - 1.0 / sr) < sustain_end {
-            env.note_off();
-        }
-        env.process(&mut buf);
-        out.push((start_t + t, buf[0]));
+    // Each stage is sampled over its own time: one simulation of the whole
+    // envelope cannot show a 16 ms decay inside a 40 s hold (the engine
+    // clamps its shortest stages to a few samples, [re:97a3c3]), and the
+    // curve then missed the handles the parameters put on screen.
+    let n = (width / 4.0) as usize;
+    let n = n.clamp(8, 256);
+    let attack = stage_shape(&params, Stage::Attack, a, n);
+    let decay = stage_shape(&params, Stage::Decay, d, n);
+    let release = stage_shape(&params, Stage::Release, r, n);
+    let mut out = Vec::with_capacity(3 * n + 4);
+    let mut push = |t: f32, v: f32| out.push((start_t + t, v));
+    push(0.0, 0.0);
+    for i in 1..=n {
+        let k = i as f32 / n as f32;
+        push(a * k, attack[i]);
+    }
+    for i in 1..=n {
+        let k = i as f32 / n as f32;
+        push(a + d * k, decay[i]);
+    }
+    push(a + d, params.sustain);
+    push(sustain_end, params.sustain);
+    for i in 1..=n {
+        let k = i as f32 / n as f32;
+        push(sustain_end + r * k, release[i]);
     }
     out
+}
+
+/// One stage of the envelope's drawing.
+#[derive(Clone, Copy)]
+enum Stage {
+    Attack,
+    Decay,
+    Release,
+}
+
+/// `n + 1` points of `stage`'s shape over `secs`, run through the engine's
+/// own envelope ([`Envelope`]) so the curve keeps its origin's shape: index
+/// 0 is the stage's start (0 for the attack, 1 for the decay, the sustain
+/// for the release) and index `n` its end.
+fn stage_shape(p: &dreist_dsp::envelope::EnvelopeParams, stage: Stage, secs: f32, n: usize) -> Vec<f32> {
+    use dreist_dsp::envelope::{Envelope, EnvelopeParams};
+    let linear = match stage {
+        Stage::Attack => (p.attack_curve - 0.5).abs() <= 1e-6,
+        Stage::Decay => (p.decay_curve - 0.5).abs() <= 1e-6,
+        Stage::Release => (p.release_curve - 0.5).abs() <= 1e-6,
+    };
+    let (start, end) = match stage {
+        Stage::Attack => (0.0, 1.0),
+        Stage::Decay => (1.0, p.sustain),
+        Stage::Release => (p.sustain, 0.0),
+    };
+    let ramp = |i: usize| start + (end - start) * i as f32 / n as f32;
+    if linear || secs <= 0.0 {
+        return (0..=n).map(ramp).collect();
+    }
+    let sr = n as f32 / secs;
+    let mut env = Envelope::new(sr);
+    let params = match stage {
+        Stage::Attack => EnvelopeParams { attack: p.attack, decay: 0.0, sustain: 0.0, hold: 0.0, release: 0.0, ..*p },
+        Stage::Decay => EnvelopeParams { attack: 0.0, decay: p.decay, sustain: p.sustain, hold: 0.0, release: 0.0, ..*p },
+        Stage::Release => EnvelopeParams { attack: 0.0, decay: 0.0, sustain: p.sustain, hold: 0.0, release: p.release, ..*p },
+    };
+    env.initialize(&params, true, 1.0);
+    env.note_on();
+    // The attack's own few samples run first; the stage is the tail.
+    let lead = match stage {
+        Stage::Attack => 0,
+        _ => 8,
+    };
+    let mut buf = vec![0.0f32; lead + n + 1];
+    env.process(&mut buf);
+    let tail = &buf[lead..];
+    (0..=n).map(|i| tail.get(i).copied().unwrap_or(end)).collect()
+}
+
+/// (min, max) of the left channel over the file fractions `fa..fb` (one
+/// pixel column, [re:d2ec05]), at the resolution the span needs: single
+/// frames when zoomed all the way in.
+fn column_range(pk: &Peaks, fa: f32, fb: f32) -> Option<(f32, f32)> {
+    let frames = pk.frames as f64;
+    pk.range(0, fa as f64 * frames, (fb as f64 * frames).max(1.0))
 }
 
 /// Sampling mode: the whole take fills the display (the take's start and
@@ -1417,6 +1479,86 @@ fn draw_sampling(sm: &crate::model::Sampling, r: &Renderer, p: &mut Painter, w: 
 
 #[cfg(test)]
 mod tests {
+    /// A ramp written to a temporary wav: every frame differs, so a column
+    /// narrower than a peaks bucket must show a narrower range than the
+    /// bucket does.
+    fn ramp_peaks(name: &str, frames: usize) -> (Peaks, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("dreist-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ramp.wav");
+        let left: Vec<f32> = (0..frames).map(|i| i as f32 / frames as f32).collect();
+        dreist_engine::write_wav(&path, 44100, &left, &left).unwrap();
+        let pk = Peaks::load(&path).unwrap();
+        (pk, dir)
+    }
+
+    #[test]
+    fn wave_columns_show_full_resolution_when_zoomed_in() {
+        let (pk, dir) = ramp_peaks("wave-detail", 200_000);
+        let per = (pk.frames as f32 / pk.left().len() as f32).ceil();
+        // One bucket's range, and a column of four frames inside it.
+        let bucket = pk.left()[3];
+        let f0 = 3.0 * per + 2.0;
+        let (lo, hi) = column_range(&pk, f0 / pk.frames as f32, (f0 + 4.0) / pk.frames as f32).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        // The detail is quantised to i16: a step of 1/32767.
+        let q = 1.0 / i16::MAX as f32;
+        assert!(lo >= bucket.0 - q && hi <= bucket.1 + q, "inside the bucket");
+        // The ramp rises over the frames, so four frames cannot span the
+        // whole bucket: reading the bucket itself is what made the display
+        // blocky.
+        assert!(hi - lo < (bucket.1 - bucket.0) * 0.5, "column {lo}..{hi} vs bucket {bucket:?}");
+    }
+
+    #[test]
+    fn envelope_curve_passes_through_its_handles() {
+        use dreist_formats::Node;
+        // A long hold and release with no attack: the engine clamps the
+        // attack to four samples (and the release to 32), which at the 600
+        // points the overlay used was tens of pixels, so the line started
+        // well right of its attack handle.
+        let mut doc = Node::new("root", None);
+        let mut eng = Node::new("Engine", Some("Engine0"));
+        let mut pad = Node::new("Pad", Some("Pad0"));
+        let mut l = Node::new("Layer", Some("Layer0"));
+        l.set("AmpEnvAttack", 0.0).set("AmpEnvDecay", 0.2).set("AmpEnvSustain", 0.8).set("AmpEnvHold", 0.9).set("AmpEnvRelease", 0.9).set("PlaybackMode", "One shot");
+        pad.children.push(l);
+        eng.children.push(pad);
+        doc.children.push(eng);
+        let model = Model::new(doc);
+        let rate = 44100.0f32;
+        let frames = 0.4 * rate;
+        let (start, end) = (0u32, frames as u32);
+        let span = display_span(frames as u32, rate, start, end, &layer_env_times(&model, 0, 0, 0, (true, true)), None);
+        let g = EnvGeo { w: 840.0, y0: 52.0, h: 110.0, v0: 0.0, vl: 1.0, span, rate, start, end };
+        let (xs, sustain) = env_xs(&model, 0, 0, 0, true, false, &g);
+        let pts = envelope_points(&model, 0, 0, 0, true, "OneShot", g.start_t(), g.end_t(), g.w);
+        // The curve's level at a time from the start marker, interpolated
+        // between the two points around it.
+        let at = |t_rel: f32| {
+            let target = g.start_t() + t_rel;
+            let mut prev = (pts[0].0, pts[0].1);
+            for &(t, v) in &pts[1..] {
+                if t >= target {
+                    let k = if t > prev.0 { (target - prev.0) / (t - prev.0) } else { 1.0 };
+                    return prev.1 + (v - prev.1) * k.clamp(0.0, 1.0);
+                }
+                prev = (t, v);
+            }
+            pts.last().map_or(0.0, |p| p.1)
+        };
+        let (attack, decay, hold, release) = (0.0f32, 0.016, 39.366, 9.842);
+        // The handle columns, back in time: the curve must be at its peak,
+        // at the sustain and back at zero where the handles sit.
+        let handle_t = |k: usize| g.t_of(xs[k]) - g.start_t();
+        assert!((at(handle_t(1) + 1e-3) - 1.0).abs() < 0.06, "attack peak: {}", at(handle_t(1) + 1e-3));
+        assert!((at(handle_t(2)) - sustain).abs() < 0.06, "decay end: {}", at(handle_t(2)));
+        assert!((at(handle_t(3)) - sustain).abs() < 0.06, "hold end: {}", at(handle_t(3)));
+        assert!(at(handle_t(4)) < 0.06, "release end: {}", at(handle_t(4)));
+        let _ = (attack, decay, hold, release);
+    }
+
     #[test]
     fn envelope_handles_and_drag() {
         use dreist_formats::Node;
