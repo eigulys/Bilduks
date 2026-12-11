@@ -1,0 +1,6 @@
+# Build-time tools under scripts/: python3 -m pip install -r scripts/requirements.txt
+# The versions match the generated assets in assets/ui, which CI checks with uigen.py --check.
+skia-python==144.1
+fonttools==4.68.0
+# scripts/icon.py draws AppIcon.png / .icns from the in-app logo and needs Pillow:
+# pillow
