@@ -1,5 +1,5 @@
 <root>
     <Effect name="Effect" version="2" EffectType="Amber Chorus" Mix="1" Parameter0="0.800000011920929" Parameter1="0.02500000037252903" Parameter3="1">
-        <VFixedString_260 name="PresetName" string="C:\Users\lawrence_fx\Documents\FXpansion\Geist2\Effects\Amber Chorus\Wonder 2.fxpreset" />
+        <VFixedString_260 name="PresetName" string="Wonder 2" />
     </Effect>
 </root>

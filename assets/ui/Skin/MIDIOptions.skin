@@ -16,6 +16,6 @@
         <CtrlButton name="Refresh" rect="10, 370, 80, 20" ARLeft="FNear 10.0000" ARTop="FFar 30.0000" ARBottom="FFar 20.0000" optIsMomentary="true" style="DefaultButtonStyle" text="Refresh" />
         <CtrlButton name="Sync" rect="100, 370, 80, 20" ARLeft="FNear 100.0000" ARTop="FFar 30.0000" ARBottom="FFar 20.0000" displayName="Follow the MIDI clock of the enabled input" style="DefaultButtonStyle" text="Sync to clock" />
         <CtrlButton name="Close" rect="520, 370, 70, 20" ARLeft="FFar 80.0000" ARRight="FFar 70.0000" ARTop="FFar 30.0000" ARBottom="FFar 20.0000" style="DefaultButtonStyle" text="Close" />
-        <CtrlButton name="CheckBox" rect="216, 571, 20, 20" style="DefaultCheckboxButtonStyle" />
+        <CtrlButton name="CheckBox" rect="216, 571, 20, 20" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
     </CtrlPanel>
 </root>

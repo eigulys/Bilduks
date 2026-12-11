@@ -19,7 +19,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 
 use dreist_engine::binding::id;
-use dreist_engine::peaks::{Peaks, PeaksCache};
+use dreist_engine::peaks::PeaksCache;
 use dreist_formats::LayerParam;
 use dreist_gui::app::{App, UiEvent};
 use dreist_gui::paint::{Painter, RectF};
@@ -31,6 +31,13 @@ use crate::model::{LAYERS, Model};
 use crate::{EditorError, err};
 
 const WAVE_STYLE: &str = "WaveDisplayStyle";
+
+/// The layer panel's transmod controls: the curve knobs and the A / D / H
+/// / S / R sliders, which take the selected source's depth like the knobs
+/// ([re:654080] [re:e0f4a6]).
+fn is_transmod(c: &Ctrl) -> bool {
+    matches!(c.class.as_str(), "CtrlTransmodKnob" | "CtrlTransmodSlider")
+}
 
 /// The layer settings behind the LayerParams toggles: Reverse
 /// `IsReversed`, Phase `PhasePosition` < 0, Env Mode `EnvTracksPitch`,
@@ -44,6 +51,29 @@ pub fn layer_toggle_state(node: Option<&dreist_formats::Node>, name: &str) -> Op
         "LayerMode" => node.and_then(|n| n.attr("SynthesisMode")).is_some_and(|v| v.trim() == "VintageSampler"),
         _ => return None,
     })
+}
+
+/// Which LayerParams controls are live for the selected layer.
+/// As in the original's layer panel: the filter knobs and both filter
+/// menus follow Filter Active (always live in MIDI learn), and the loop
+/// knobs with Release / Alternate are live only in the Looping mode.
+pub fn layer_enables(c: &mut Ctrl, model: &Model, learning: bool) {
+    let e = model.engine;
+    let (p, l) = (model.pad[e], model.layer[e]);
+    let filter = learning || model.layer_param(e, p, l, LayerParam::FilterActive) >= 0.5;
+    let mode = model.layer_node(e, p, l).and_then(|n| n.attr("PlaybackMode")).map(str::trim).map(dreist_dsp::voice::PlaybackMode::from_name);
+    let looping = matches!(mode, Some(dreist_dsp::voice::PlaybackMode::Looping));
+    fn walk(c: &mut Ctrl, filter: bool, looping: bool) {
+        for k in &mut c.children {
+            match k.name.as_str() {
+                "Cutoff" | "Resonance" | "FilterDrive" | "FilterAlgorithm" | "FilterType" => k.enabled = filter,
+                "SampleLoopStartPoint" | "SampleLoopEndPoint" | "XFadeLoopTime" | "XFadeLoopCurve" | "LoopInRelease" | "AltLoopMode" => k.enabled = looping,
+                _ => {}
+            }
+            walk(k, filter, looping);
+        }
+    }
+    walk(c, filter, looping);
 }
 
 pub fn param_for_control(name: &str) -> Option<LayerParam> {
@@ -76,6 +106,14 @@ impl Inspector {
 impl crate::Editor {
     /// Per frame: repaint waveforms decoded in the background.
     pub fn poll_waveforms(&mut self) -> bool {
+        self.end_cancelled_rename();
+        self.tick_undo_popup();
+        // Every frame: a slicer drag released without an event (nothing
+        // changed on release) still extracts to the pads.
+        if self.slicer.pending() && !self.app.pressing() {
+            self.slicer.flush(&mut self.model, &mut self.outbox);
+            self.sync();
+        }
         self.inspector.poll_waveforms(&mut self.app, &self.model)
     }
 
@@ -181,6 +219,9 @@ pub struct Inspector {
     env_visible: (bool, bool),
     /// Envelope handle drag: (Amp?, handle 0..7).
     env_drag: Option<(bool, usize)>,
+    /// The selected layer's live loop start / end offsets ([re:9bdc60];
+    /// None before the engine reported them).
+    live_loop: Option<[f32; 2]>,
     /// The display span (frames) held while an envelope handle is dragged
     /// ([re:fe47ed]: set on the press, cleared on the release).
     span_freeze: Option<f32>,
@@ -233,6 +274,7 @@ impl Inspector {
                 env_visible: (true, true),
                 env_drag: None,
                 span_freeze: None,
+                live_loop: None,
                 timeline_beats: crate::timeline::beats_mode("PadEdit"),
                 timeline_menu: None,
             });
@@ -305,6 +347,7 @@ impl Inspector {
             },
             env_drag: None,
             span_freeze: None,
+            live_loop: None,
             timeline_beats: crate::timeline::beats_mode("PadEdit"),
             timeline_menu: None,
         })
@@ -343,7 +386,7 @@ impl Inspector {
     /// "Free Envelope " and its stage ("Attack: 0.25 sec", "Decay: … sec,
     /// Sustain: 050%" when the sustain handle is hidden, curves "Attack
     /// Curve: +20%") — else the marker under the pointer.
-    pub fn wave_tooltip(&self, app: &App, model: &Model, path: &[usize], x: f32, y: f32) -> Option<String> {
+    pub fn wave_tooltip(&self, app: &App, model: &Model, path: &[usize], x: f32, y: f32, hints: bool) -> Option<String> {
         let e = model.engine;
         let (p, l) = (model.pad[e], model.layer[e]);
         let c = app.ctrl(path)?;
@@ -365,13 +408,15 @@ impl Inspector {
             let (ay, ah) = geo.area(amp, self.env_visible)?;
             let sustain_shown = env_handles(model, e, p, l, amp, &mode, &geo, ay, ah).iter().any(|(i, _)| *i == 2);
             let curve = |i: usize| (v(i) * 200.0 - 100.0) as i64;
+            // #200: what the hold does, while hovering with hints on.
+            let hold_note = if app.dragging || !hints { "" } else { crate::tooltips::hold_note(&mode) };
             let stage = match k {
                 0 => format!("Attack: {:.2} sec", secs(0, 10.0)),
                 1 if !sustain_shown => format!("Decay: {:.2} sec, Sustain: {sus:03}%", secs(1, 10.0)),
                 1 => format!("Decay: {:.2} sec", secs(1, 10.0)),
                 2 => format!("Sustain: {sus:03}%"),
-                3 if !sustain_shown => format!("Hold: {:.2} sec, Sustain: {sus:03}%", secs(3, 60.0)),
-                3 => format!("Hold: {:.2} sec", secs(3, 60.0)),
+                3 if !sustain_shown => format!("Hold{}: {:.2} sec, Sustain: {sus:03}%", hold_note, secs(3, 60.0)),
+                3 => format!("Hold{}: {:.2} sec", hold_note, secs(3, 60.0)),
                 4 => format!("Release: {:.2} sec", secs(4, 15.0)),
                 5 => format!("Attack Curve: {:+3}%", curve(5)),
                 6 => format!("Decay Curve: {:+3}%", curve(6)),
@@ -440,8 +485,9 @@ impl Inspector {
     /// SP / EP / LS / LE (the toolbar names PS / PE / LS / LE):
     /// hidden, shown only in MIDI learn mode ([re:7fd1e4]
     /// [re:cca449]) as learn targets for the markers.
-    pub fn learn_buttons(&self, app: &mut App, learning: bool) {
+    pub fn learn_buttons(&self, app: &mut App, model: &Model, learning: bool) {
         let Some(c) = self.params.as_ref().and_then(|p| app.ctrl_mut(p)) else { return };
+        layer_enables(c, model, learning);
         fn walk(c: &mut Ctrl, on: bool) {
             for k in &mut c.children {
                 if matches!(k.name.as_str(), "PS" | "PE" | "LS" | "LE") && k.class == "CtrlButton" {
@@ -469,6 +515,33 @@ impl Inspector {
             "LE" => Some((id::SET_LAYER_LOOP_END_SAMPLE01, "Loop End")),
             _ => None,
         }
+    }
+
+    /// [re:c4583c]: the layer panel's transmod knobs and sliders show the
+    /// selected layer's live values (−1, nothing played yet, as 0). Returns
+    /// the controls whose mark moved.
+    pub fn live_marks(&mut self, app: &mut App, model: &Model, live: &dreist_engine::livemod::LiveSnapshot) -> Vec<Vec<usize>> {
+        let e = model.engine;
+        let Some(pp) = self.params.clone() else { return Vec::new() };
+        if live.view.engine != e || live.view.pad != model.pad[e] {
+            return Vec::new();
+        }
+        let Some(vals) = live.layers.get(model.layer[e]) else { return Vec::new() };
+        let mut out = crate::model::mark_under(app, &pp, &mut |c| param_for_control(&c.name).and_then(|p| vals.get(p as usize)).map(|v| (*v, false)));
+        // [re:9bdc60]: the loop offset bars follow the live offsets.
+        let lp = [vals[LayerParam::SampleLoopStartPoint as usize], vals[LayerParam::SampleLoopEndPoint as usize]];
+        let lp = lp.iter().all(|v| *v >= 0.0).then_some(lp);
+        let moved = match (lp, self.live_loop) {
+            (Some(a), Some(b)) => a.iter().zip(&b).any(|(x, y)| (x - y).abs() >= 1e-6),
+            (a, b) => a.is_some() != b.is_some(),
+        };
+        if moved {
+            self.live_loop = lp;
+            if let Some(w) = self.host.as_ref().and_then(|h| app.ctrl(h).and_then(|c| c.path_of("WaveDisplay")).map(|p| [h.clone(), p].concat())) {
+                out.push(w);
+            }
+        }
+        out
     }
 
     pub fn sync(&mut self, app: &mut App, model: &Model) {
@@ -545,11 +618,7 @@ impl Inspector {
                         "CtrlTransmodKnob" | "CtrlTransmodSlider" => {
                             crate::model::mark_modulation(k, crate::model::modulation_mask(node, par.name()) != 0, polar);
                             let depth = src.attr(par.name()).and_then(|a| node.and_then(|n| n.f32(&a))).unwrap_or(0.0);
-                            if k.class == "CtrlTransmodKnob" {
-                                crate::model::bind_knob(k, source, base, depth);
-                            } else {
-                                k.value = base;
-                            }
+                            crate::model::bind_knob(k, source, base, depth);
                         }
                         "CtrlKnob" | "CtrlSlider" => k.value = base,
                         "CtrlButton" => k.on = base >= 0.5,
@@ -593,9 +662,16 @@ impl Inspector {
                         match c.name.as_str() {
                             "SampleName" => {
                                 c.text = if name.is_empty() { c.attr("placeholder").unwrap_or("").to_string() } else { name.clone() };
-                                // An empty slot reads as a light placeholder on
-                                // the dark table (dark on the selected row).
-                                c.style = if *valid || selected { "DarkTextInvisibleEditBoxStyle" } else { "EmptyLayerTextStyle" }.into();
+                                // Light on the dark table, dark on the selected
+                                // row; an empty slot's placeholder is dimmer.
+                                c.style = if selected {
+                                    "DarkTextInvisibleEditBoxStyle"
+                                } else if *valid {
+                                    "LightTextInvisibleEditBoxStyle"
+                                } else {
+                                    "EmptyLayerTextStyle"
+                                }
+                                .into();
                             }
                             "Mute" => {
                                 c.on = *m;
@@ -656,12 +732,11 @@ impl Inspector {
                     dreist_gui::app::MouseKind::Down => {
                         if let Some(hit) = env_hit(model, e, p, l, self.env_visible, &geo, *x, y) {
                             self.env_drag = Some(hit);
-                            // [re:fe47ed]: the span stays at least the
-                            // envelopes' end (not less the start marker)
-                            // until the release.
-                            let m = wave_markers(model, e, p, l, frames);
-                            let end = env_end_secs(rate, m.start, m.end, &layer_env_times(model, e, p, l, self.env_visible));
-                            self.span_freeze = Some(((end * rate as f64) as f32).max(frames as f32));
+                            // [re:fe47ed]: the span holds until the release
+                            // (it grows with the envelopes, never shrinks).
+                            // It starts at the span shown, so the press
+                            // leaves the display where it is.
+                            self.span_freeze = Some(span);
                             return true;
                         }
                     }
@@ -704,6 +779,16 @@ impl Inspector {
                         let orig = [m0.start, m0.end, m0.loop_start, m0.loop_end];
                         let k = (obj - 1) as usize;
                         out.push(msg(kinds[k], &idx, &[f as f32]));
+                        // Dragged past the display's edge: the view widens to
+                        // the marker at once (the original waits for the
+                        // release's auto zoom).
+                        let at = f as f32 / span;
+                        if at < v0 || at > v0 + vl {
+                            self.view = widen_view(self.view, at);
+                            if let (0, Some((e, p, l, f))) = (self.zoom_mode, &self.zoom_key) {
+                                self.zoom_memory.insert((*e, *p, *l), (f.clone(), self.view));
+                            }
+                        }
                         // Alt moves the pair together (start/end, loop start/end).
                         if app.mods.alt {
                             let other = k ^ 1;
@@ -815,7 +900,7 @@ impl Inspector {
                     return false;
                 }
                 let Some(par) = param_for_control(name) else { return false };
-                let is_tm = app.ctrl(path).is_some_and(|c| c.class == "CtrlTransmodKnob");
+                let is_tm = app.ctrl(path).is_some_and(is_transmod);
                 for (src, v) in crate::model::knob_edits(app.ctrl(path), if is_tm { model.source } else { 0 }, *value) {
                     out.push(msg(id::SET_LAYER_PARAMETER, &idx, &[par as u8 as f32, v, src as f32]));
                 }
@@ -904,7 +989,7 @@ impl Inspector {
                 .map(|_| crate::model::modulation_mask(model.pad_node(e, model.pad[e]), dreist_formats::PadParam::V2A.name()));
         }
         let c = app.ctrl(path)?;
-        if c.class != "CtrlTransmodKnob" {
+        if !is_transmod(c) {
             return None;
         }
         let par = param_for_control(&c.name)?;
@@ -939,7 +1024,7 @@ impl Inspector {
     /// ([re:bed354]): 0x68 per source; port: the parameter's depth 0 for
     /// sources 1..=28.
     pub fn remove_modulation(&self, app: &App, model: &Model, path: &[usize]) -> Vec<Command> {
-        if !self.params.as_ref().is_some_and(|pp| path.starts_with(pp)) || !app.ctrl(path).is_some_and(|c| c.class == "CtrlTransmodKnob") {
+        if !self.params.as_ref().is_some_and(|pp| path.starts_with(pp)) || !app.ctrl(path).is_some_and(is_transmod) {
             return Vec::new();
         }
         let Some(par) = app.ctrl(path).and_then(|c| param_for_control(&c.name)) else { return Vec::new() };
@@ -1015,13 +1100,25 @@ impl Inspector {
         let (wy, full_h) = (crate::timeline::WAVE_TOP, h);
         let h = (full_h - wy).max(1.0);
         let centre = s.colour(WAVE_STYLE, "colCenterLine", purple);
-        p.line(0.0, wy + (h / 2.0).floor() + 0.5, w, wy + (h / 2.0).floor() + 0.5, centre.with_alpha(0.5), 1.0);
+        let centre_line = |p: &mut Painter, y: f32, lh: f32| p.line(0.0, y + (lh / 2.0).floor() + 0.5, w, y + (lh / 2.0).floor() + 0.5, centre.with_alpha(0.5), 1.0);
         let Some(path) = model.layer_sample(e, pad, l) else {
+            centre_line(p, wy, h);
             p.fill_rect(RectF::new(0.0, 0.0, w, wy), s.colour(WAVE_STYLE, "colTimelineBackground", purple));
             return;
         };
         let mut cache = self.peaks.borrow_mut();
-        let Some(pk) = cache.get(&path) else { return };
+        let Some(pk) = cache.get(&path) else {
+            centre_line(p, wy, h);
+            return;
+        };
+        // One lane per channel, left above right, each the waveform height
+        // over the channel count (integer division, no gap; [re:3ce5a0],
+        // [re:3ce420], [re:36cf20]).
+        let lanes = pk.channels.len().max(1);
+        let lane_h = if lanes > 1 { ((h as i32) / lanes as i32) as f32 } else { h };
+        for k in 0..lanes {
+            centre_line(p, wy + k as f32 * lane_h, lane_h);
+        }
         let line = s.colour(WAVE_STYLE, "colLine", purple);
         let disabled = s.colour(WAVE_STYLE, "colLineDisabled", line);
         let looping_col = s.colour(WAVE_STYLE, "colLineLooping", line);
@@ -1031,26 +1128,27 @@ impl Inspector {
         let span = self.span(model, pk.frames as u32, pk.rate);
         let cols = w as usize;
         let (v0, vl) = self.view;
-        let file_frac = span / pk.frames.max(1) as f32;
-        let frac_of = |x: f32| (v0 + x / w.max(1.0) * vl) * file_frac;
-        for x in 0..cols {
-            let fa = frac_of(x as f32);
-            let fb = frac_of(x as f32 + 1.0);
-            if fa >= 1.0 {
-                break;
+        // Frame at column edge x, in f64: a long file has more frames than
+        // f32 resolves.
+        let frame_of = |x: f32| (v0 as f64 + x as f64 / w.max(1.0) as f64 * vl as f64) * span as f64;
+        for k in 0..lanes {
+            let ly = wy + k as f32 * lane_h;
+            for x in 0..cols {
+                let fa = frame_of(x as f32);
+                let fb = frame_of(x as f32 + 1.0);
+                let Some((lo, hi)) = pk.range(k, fa, fb) else { break };
+                let frame = fa as u32;
+                let line = if frame < m.start || frame >= m.end {
+                    disabled
+                } else if m.looping && frame >= m.loop_start && frame < m.loop_end {
+                    looping_col
+                } else {
+                    line
+                };
+                let y0 = ly + lane_h / 2.0 - hi.clamp(-1.0, 1.0) * lane_h / 2.0;
+                let y1 = ly + lane_h / 2.0 - lo.clamp(-1.0, 1.0) * lane_h / 2.0;
+                p.fill_rect(RectF::new(x as f32, y0, 1.0, (y1 - y0).max(1.0)), line);
             }
-            let frame = (fa * pk.frames as f32) as u32;
-            let line = if frame < m.start || frame >= m.end {
-                disabled
-            } else if m.looping && frame >= m.loop_start && frame < m.loop_end {
-                looping_col
-            } else {
-                line
-            };
-            let Some((lo, hi)) = column_range(pk, fa, fb) else { break };
-            let y0 = wy + h / 2.0 - hi.clamp(-1.0, 1.0) * h / 2.0;
-            let y1 = wy + h / 2.0 - lo.clamp(-1.0, 1.0) * h / 2.0;
-            p.fill_rect(RectF::new(x as f32, y0, 1.0, (y1 - y0).max(1.0)), line);
         }
         // Timeline ([re:ad103f]) and the marker strip, over the span
         // ([re:e08975]).
@@ -1081,6 +1179,55 @@ impl Inspector {
         if m.looping {
             marker(p, m.loop_start, s.colour(WAVE_STYLE, "colLoopStartMarker", purple));
             marker(p, m.loop_end.min(pk.frames as u32 - 1), s.colour(WAVE_STYLE, "colLoopEndMarker", purple));
+            // [re:9bdc60]: the crossfades as curves from the wave's foot
+            // to its centre line (the loop start marker's colour) and back
+            // (the loop end marker's), and the loop start / end offsets as
+            // 6 px bars at alpha 0.4 from each crossfade's end to where the
+            // (live) offset moves the loop point; a bar shows only with its
+            // crossfade.
+            let base = |p: LayerParam| model.layer_param(e, pad, l, p);
+            let node = model.layer_node(e, pad, l);
+            let reversed = node.is_some_and(|n| n.truthy("IsReversed"));
+            let alt = base(LayerParam::AltLoopMode) >= 0.5;
+            let view = (v0 * frames, (v0 + vl) * frames);
+            let fades = loop_fades(m.start as f32, m.loop_start as f32, m.loop_end as f32, base(LayerParam::XFadeLoopTime), alt, reversed, view);
+            let exponent = fade_exponent(base(LayerParam::XFadeLoopCurve));
+            let [ls_off, le_off] = self.live_loop.unwrap_or([base(LayerParam::SampleLoopStartPoint), base(LayerParam::SampleLoopEndPoint)]);
+            let x_of = |f: f32| (f / frames - v0) / vl * w;
+            let (mid, foot) = (wy + (h as i32 / 2) as f32, wy + h - 1.0);
+            let sides = [(ls_off, wy + 3.0, "colLoopStartMarker", true), (le_off, wy + h - 6.0, "colLoopEndMarker", false)];
+            for (k, (fade, (v, top, col, start_side))) in fades.into_iter().zip(sides).enumerate() {
+                let Some(f) = fade else { continue };
+                let c = s.colour(WAVE_STYLE, col, purple);
+                let (xa, xb) = (x_of(f.from), x_of(f.to));
+                let (ia, ib) = (xa as i32, xb as i32);
+                if ib - ia <= 0 {
+                    // No span: a straight line.
+                    if k == 0 {
+                        p.line(ia as f32, foot, xb, mid, c, 1.0);
+                    } else {
+                        p.line(xb, foot, xa, mid, c, 1.0);
+                    }
+                } else {
+                    let step = 1.0 / (ib - ia) as f32;
+                    let mut pb = dreist_gui::tiny_skia::PathBuilder::new();
+                    let mut t = 0.0f32;
+                    for x in ia..=ib {
+                        let y = fade_y(t, exponent, f.rising, mid, foot);
+                        if x == ia {
+                            pb.move_to(x as f32, y);
+                        } else {
+                            pb.line_to(x as f32, y);
+                        }
+                        t += step;
+                    }
+                    if let Some(path) = pb.finish() {
+                        p.stroke_path(&path, c, 1.0);
+                    }
+                }
+                let Some(to) = loop_offset_frame(v, m.start as f32, (m.end.max(1) - 1) as f32, m.loop_start as f32, m.loop_end as f32, start_side) else { continue };
+                p.line(xb, top, x_of(to), top, c.with_alpha(0.4), 6.0);
+            }
         }
         // [re:c29608]: Amp (top half when both
         // show) and Free envelopes over the waveform.
@@ -1098,7 +1245,7 @@ impl Inspector {
                 _ => Vec::new(),
             };
             for (is_amp, y, ah) in areas {
-                let pts = envelope_points(model, e, pad, l, is_amp, &mode, start_t, end_t, w);
+                let pts = envelope_points(model, e, pad, l, is_amp, &mode, start_t, end_t);
                 let mut poly: Vec<(f32, f32)> = pts.iter().map(|&(t, v)| (x_of(t), y + ah * (1.0 - v.clamp(0.0, 1.0)))).collect();
                 if poly.len() < 2 {
                     continue;
@@ -1106,7 +1253,8 @@ impl Inspector {
                 let line_pts = poly.clone();
                 poly.push((poly.last().unwrap().0, y + ah));
                 poly.insert(0, (poly[0].0, y + ah));
-                p.fill_polygon(&poly, s.colour(WAVE_STYLE, "colEnvelopeBack", Colour::rgba(255, 192, 203, 255)).with_alpha(0.2));
+                // The fill colour carries its own alpha (the original: 0.2).
+                p.fill_polygon(&poly, s.colour(WAVE_STYLE, "colEnvelopeBack", Colour::rgba(255, 192, 203, 51)));
                 p.polyline(&line_pts, s.colour(WAVE_STYLE, "colEnvelopeLine", Colour::rgba(255, 192, 203, 255)), 1.0);
                 let geo = EnvGeo { w, y0: wy, h, v0, vl, span: frames, rate: pk.rate, start: m.start, end: m.end };
                 let grabbed = self.env_drag.filter(|d| d.0 == is_amp).map(|d| d.1);
@@ -1128,6 +1276,73 @@ impl Inspector {
             }
         }
     }
+}
+
+/// [re:9bdc60]: one loop crossfade on the wave display, in frames, and
+/// whether it rises (from the foot to the centre line) or falls.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LoopFade {
+    from: f32,
+    to: f32,
+    rising: bool,
+}
+
+/// [re:9bdc60]: the loop start's and the loop end's crossfades. The time X
+/// is half the crossfade amount of the loop (loop start to the frame before
+/// the loop end), at most the frames before the loop start. Forward loops
+/// fade in before the loop start and out before the loop end, reversed ones
+/// after each; alternate loops fade around the loop end (around the loop
+/// start when reversed). Except for a plain forward loop, each shows only
+/// while its end is in the view (`view`, frames).
+fn loop_fades(start: f32, loop_start: f32, loop_end: f32, xfade: f32, alt: bool, reversed: bool, view: (f32, f32)) -> [Option<LoopFade>; 2] {
+    let (a, b) = (loop_start, loop_end - 1.0);
+    let x = (0.5 * xfade * (b - a)).min(a - start);
+    let f = |from: f32, to: f32, rising: bool| LoopFade { from, to, rising };
+    let fades = match (alt, reversed) {
+        (false, false) => return [Some(f(a - x, a, true)), Some(f(b - x, b, false))],
+        (false, true) => [f(a, a + x, true), f(b, b + x, false)],
+        (true, false) => [f(b, b + x, false), f(b - x, b, false)],
+        (true, true) => [f(a - x, a, true), f(a, a + x, false)],
+    };
+    fades.map(|fd| (view.0 <= fd.to && fd.to < view.1).then_some(fd))
+}
+
+/// [re:9bdc60]: the crossfade curve's exponent from XFadeLoopCurve: 1 at
+/// the centre (within 1e−6), c + 0.5 below, 4c − 1 above.
+fn fade_exponent(c: f32) -> f32 {
+    if (c - 0.5).abs() <= 1e-6 {
+        1.0
+    } else if c >= 0.5 {
+        c * 4.0 - 1.0
+    } else {
+        c + 0.5
+    }
+}
+
+/// A crossfade's height at `t` (0..1 across it): t^exponent of the way from
+/// the foot up to the centre line (rising) or down from it.
+fn fade_y(t: f32, exponent: f32, rising: bool, mid: f32, foot: f32) -> f32 {
+    let k = t.powf(exponent);
+    if rising { foot - k * (foot - mid) } else { mid + k * (foot - mid) }
+}
+
+/// [re:9bdc60]: where a loop start (`start_side`) or end offset `v` moves
+/// the loop point, in frames: d = 2v − 1, none when |d| < 1e−6; the start
+/// moves towards the end marker (d ≥ 0) or the start marker, the end towards
+/// the end marker or to 64 frames past the loop start, by |d|³ (from
+/// below, (1 − |d|)³ of the way back).
+fn loop_offset_frame(v: f32, start: f32, last: f32, loop_start: f32, loop_end: f32, start_side: bool) -> Option<f32> {
+    let d = v * 2.0 - 1.0;
+    if d.abs() < 1e-6 {
+        return None;
+    }
+    let (a, b, k) = match (start_side, d >= 0.0) {
+        (true, true) => (loop_start, last, d * d * d),
+        (true, false) => (start, loop_start, (1.0 - d.abs()).powi(3)),
+        (false, true) => (loop_end, last, d * d * d),
+        (false, false) => (loop_start + 64.0, loop_end, (1.0 - d.abs()).powi(3)),
+    };
+    Some((a + (b - a) * k).floor())
 }
 
 /// The wave display's mapping for the envelope handles.
@@ -1208,6 +1423,14 @@ fn display_span(frames: u32, rate: f32, start: u32, end: u32, t: &EnvTimes, free
     let env = env_end_secs(rate, start, end, t);
     let len = if env > 0.0 { ((env - start as f64 / rate.max(1.0) as f64) * rate as f64) as f32 } else { 0.0 };
     (frames as f32).max(len).max(freeze.unwrap_or(-1.0))
+}
+
+/// The view (start, size) widened to reach `at` (a fraction of the
+/// display span), within 0..1.
+fn widen_view((v0, vl): (f32, f32), at: f32) -> (f32, f32) {
+    let at = at.clamp(0.0, 1.0);
+    let (a, b) = (v0.min(at), (v0 + vl).max(at).min(1.0));
+    (a, (b - a).max(vl.min(1.0 - a)))
 }
 
 /// A view (start, size) in fractions of the file as fractions of the
@@ -1339,7 +1562,7 @@ fn env_drag_values(model: &Model, e: usize, p: usize, l: usize, amp: bool, handl
 /// [re:b1431d]: A, D to sustain, then hold
 /// in one-shot modes or sustain until the end marker in gated / looping
 /// modes, then the release), starting at the start marker.
-fn envelope_points(model: &Model, e: usize, p: usize, l: usize, amp: bool, mode: &str, start_t: f32, end_t: f32, width: f32) -> Vec<(f32, f32)> {
+fn envelope_points(model: &Model, e: usize, p: usize, l: usize, amp: bool, mode: &str, start_t: f32, end_t: f32) -> Vec<(f32, f32)> {
     use dreist_formats::LayerParam as LP;
     let lp = |a: LP, f: LP| model.layer_param(e, p, l, if amp { a } else { f });
     let params = dreist_dsp::envelope::EnvelopeParams {
@@ -1368,89 +1591,34 @@ fn envelope_points(model: &Model, e: usize, p: usize, l: usize, amp: bool, mode:
     let (a, d, hold, r) = (p4(params.attack) * 10.0, p4(params.decay) * 10.0, p4(params.hold) * 60.0, p4(params.release) * 15.0);
     let gated = matches!(mode, "Gated" | "Looping");
     let sustain_end = if gated { (start_t + a + d).max(end_t) - start_t } else { a + d + hold };
-    // Each stage is sampled over its own time: one simulation of the whole
-    // envelope cannot show a 16 ms decay inside a 40 s hold (the engine
-    // clamps its shortest stages to a few samples, [re:97a3c3]), and the
-    // curve then missed the handles the parameters put on screen.
-    let n = (width / 4.0) as usize;
-    let n = n.clamp(8, 256);
-    let attack = stage_shape(&params, Stage::Attack, a, n);
-    let decay = stage_shape(&params, Stage::Decay, d, n);
-    let release = stage_shape(&params, Stage::Release, r, n);
-    let mut out = Vec::with_capacity(3 * n + 4);
-    let mut push = |t: f32, v: f32| out.push((start_t + t, v));
-    push(0.0, 0.0);
-    for i in 1..=n {
-        let k = i as f32 / n as f32;
-        push(a * k, attack[i]);
-    }
-    for i in 1..=n {
-        let k = i as f32 / n as f32;
-        push(a + d * k, decay[i]);
-    }
-    push(a + d, params.sustain);
-    push(sustain_end, params.sustain);
-    for i in 1..=n {
-        let k = i as f32 / n as f32;
-        push(sustain_end + r * k, release[i]);
-    }
-    out
-}
-
-/// One stage of the envelope's drawing.
-#[derive(Clone, Copy)]
-enum Stage {
-    Attack,
-    Decay,
-    Release,
-}
-
-/// `n + 1` points of `stage`'s shape over `secs`, run through the engine's
-/// own envelope ([`Envelope`]) so the curve keeps its origin's shape: index
-/// 0 is the stage's start (0 for the attack, 1 for the decay, the sustain
-/// for the release) and index `n` its end.
-fn stage_shape(p: &dreist_dsp::envelope::EnvelopeParams, stage: Stage, secs: f32, n: usize) -> Vec<f32> {
-    use dreist_dsp::envelope::{Envelope, EnvelopeParams};
-    let linear = match stage {
-        Stage::Attack => (p.attack_curve - 0.5).abs() <= 1e-6,
-        Stage::Decay => (p.decay_curve - 0.5).abs() <= 1e-6,
-        Stage::Release => (p.release_curve - 0.5).abs() <= 1e-6,
-    };
-    let (start, end) = match stage {
-        Stage::Attack => (0.0, 1.0),
-        Stage::Decay => (1.0, p.sustain),
-        Stage::Release => (p.sustain, 0.0),
-    };
-    let ramp = |i: usize| start + (end - start) * i as f32 / n as f32;
-    if linear || secs <= 0.0 {
-        return (0..=n).map(ramp).collect();
-    }
-    let sr = n as f32 / secs;
-    let mut env = Envelope::new(sr);
-    let params = match stage {
-        Stage::Attack => EnvelopeParams { attack: p.attack, decay: 0.0, sustain: 0.0, hold: 0.0, release: 0.0, ..*p },
-        Stage::Decay => EnvelopeParams { attack: 0.0, decay: p.decay, sustain: p.sustain, hold: 0.0, release: 0.0, ..*p },
-        Stage::Release => EnvelopeParams { attack: 0.0, decay: 0.0, sustain: p.sustain, hold: 0.0, release: p.release, ..*p },
-    };
-    env.initialize(&params, true, 1.0);
+    let total = (sustain_end + r).max(1e-3);
+    // Run the envelope finely enough that its 4-sample minimum attack and
+    // whole-sample segment lengths stay far below a pixel (#197), then keep
+    // about 600 points plus every corner.
+    let steps = 600usize;
+    let sr = (steps as f32 / total).max(1000.0).min(200_000.0 / total);
+    let n = (total * sr).ceil() as usize;
+    let mut env = dreist_dsp::envelope::Envelope::new(sr);
+    env.initialize(&params, !gated, 1.0);
     env.note_on();
-    // The attack's own few samples run first; the stage is the tail.
-    let lead = match stage {
-        Stage::Attack => 0,
-        _ => 8,
-    };
-    let mut buf = vec![0.0f32; lead + n + 1];
-    env.process(&mut buf);
-    let tail = &buf[lead..];
-    (0..=n).map(|i| tail.get(i).copied().unwrap_or(end)).collect()
-}
-
-/// (min, max) of the left channel over the file fractions `fa..fb` (one
-/// pixel column, [re:d2ec05]), at the resolution the span needs: single
-/// frames when zoomed all the way in.
-fn column_range(pk: &Peaks, fa: f32, fb: f32) -> Option<(f32, f32)> {
-    let frames = pk.frames as f64;
-    pk.range(0, fa as f64 * frames, (fb as f64 * frames).max(1.0))
+    let mut buf = vec![0.0f32; n + 1];
+    let off = gated.then(|| ((sustain_end * sr).ceil() as usize).clamp(1, n));
+    match off {
+        Some(k) => {
+            env.process(&mut buf[..k]);
+            env.note_off();
+            env.process(&mut buf[k..]);
+        }
+        None => {
+            env.process(&mut buf);
+        }
+    }
+    let ai = (a * sr).floor().max(4.0) as usize;
+    let di = ai + (d * sr).floor() as usize;
+    let corners = [Some(ai), Some(di), (!gated).then(|| (di as f32 + hold * sr).ceil() as usize), off];
+    let stride = (n / steps).max(1);
+    let corner = |i: usize| corners.iter().flatten().any(|&c| i + 1 >= c && i <= c);
+    buf.iter().enumerate().filter(|&(i, _)| i % stride == 0 || i == n || corner(i)).map(|(i, v)| (start_t + i as f32 / sr, *v)).collect()
 }
 
 /// Sampling mode: the whole take fills the display (the take's start and
@@ -1479,86 +1647,6 @@ fn draw_sampling(sm: &crate::model::Sampling, r: &Renderer, p: &mut Painter, w: 
 
 #[cfg(test)]
 mod tests {
-    /// A ramp written to a temporary wav: every frame differs, so a column
-    /// narrower than a peaks bucket must show a narrower range than the
-    /// bucket does.
-    fn ramp_peaks(name: &str, frames: usize) -> (Peaks, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!("dreist-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("ramp.wav");
-        let left: Vec<f32> = (0..frames).map(|i| i as f32 / frames as f32).collect();
-        dreist_engine::write_wav(&path, 44100, &left, &left).unwrap();
-        let pk = Peaks::load(&path).unwrap();
-        (pk, dir)
-    }
-
-    #[test]
-    fn wave_columns_show_full_resolution_when_zoomed_in() {
-        let (pk, dir) = ramp_peaks("wave-detail", 200_000);
-        let per = (pk.frames as f32 / pk.left().len() as f32).ceil();
-        // One bucket's range, and a column of four frames inside it.
-        let bucket = pk.left()[3];
-        let f0 = 3.0 * per + 2.0;
-        let (lo, hi) = column_range(&pk, f0 / pk.frames as f32, (f0 + 4.0) / pk.frames as f32).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        // The detail is quantised to i16: a step of 1/32767.
-        let q = 1.0 / i16::MAX as f32;
-        assert!(lo >= bucket.0 - q && hi <= bucket.1 + q, "inside the bucket");
-        // The ramp rises over the frames, so four frames cannot span the
-        // whole bucket: reading the bucket itself is what made the display
-        // blocky.
-        assert!(hi - lo < (bucket.1 - bucket.0) * 0.5, "column {lo}..{hi} vs bucket {bucket:?}");
-    }
-
-    #[test]
-    fn envelope_curve_passes_through_its_handles() {
-        use dreist_formats::Node;
-        // A long hold and release with no attack: the engine clamps the
-        // attack to four samples (and the release to 32), which at the 600
-        // points the overlay used was tens of pixels, so the line started
-        // well right of its attack handle.
-        let mut doc = Node::new("root", None);
-        let mut eng = Node::new("Engine", Some("Engine0"));
-        let mut pad = Node::new("Pad", Some("Pad0"));
-        let mut l = Node::new("Layer", Some("Layer0"));
-        l.set("AmpEnvAttack", 0.0).set("AmpEnvDecay", 0.2).set("AmpEnvSustain", 0.8).set("AmpEnvHold", 0.9).set("AmpEnvRelease", 0.9).set("PlaybackMode", "One shot");
-        pad.children.push(l);
-        eng.children.push(pad);
-        doc.children.push(eng);
-        let model = Model::new(doc);
-        let rate = 44100.0f32;
-        let frames = 0.4 * rate;
-        let (start, end) = (0u32, frames as u32);
-        let span = display_span(frames as u32, rate, start, end, &layer_env_times(&model, 0, 0, 0, (true, true)), None);
-        let g = EnvGeo { w: 840.0, y0: 52.0, h: 110.0, v0: 0.0, vl: 1.0, span, rate, start, end };
-        let (xs, sustain) = env_xs(&model, 0, 0, 0, true, false, &g);
-        let pts = envelope_points(&model, 0, 0, 0, true, "OneShot", g.start_t(), g.end_t(), g.w);
-        // The curve's level at a time from the start marker, interpolated
-        // between the two points around it.
-        let at = |t_rel: f32| {
-            let target = g.start_t() + t_rel;
-            let mut prev = (pts[0].0, pts[0].1);
-            for &(t, v) in &pts[1..] {
-                if t >= target {
-                    let k = if t > prev.0 { (target - prev.0) / (t - prev.0) } else { 1.0 };
-                    return prev.1 + (v - prev.1) * k.clamp(0.0, 1.0);
-                }
-                prev = (t, v);
-            }
-            pts.last().map_or(0.0, |p| p.1)
-        };
-        let (attack, decay, hold, release) = (0.0f32, 0.016, 39.366, 9.842);
-        // The handle columns, back in time: the curve must be at its peak,
-        // at the sustain and back at zero where the handles sit.
-        let handle_t = |k: usize| g.t_of(xs[k]) - g.start_t();
-        assert!((at(handle_t(1) + 1e-3) - 1.0).abs() < 0.06, "attack peak: {}", at(handle_t(1) + 1e-3));
-        assert!((at(handle_t(2)) - sustain).abs() < 0.06, "decay end: {}", at(handle_t(2)));
-        assert!((at(handle_t(3)) - sustain).abs() < 0.06, "hold end: {}", at(handle_t(3)));
-        assert!(at(handle_t(4)) < 0.06, "release end: {}", at(handle_t(4)));
-        let _ = (attack, decay, hold, release);
-    }
-
     #[test]
     fn envelope_handles_and_drag() {
         use dreist_formats::Node;
@@ -1587,7 +1675,37 @@ mod tests {
         assert_eq!(env_drag_values(&model, 0, 0, 0, true, 1, (true, true), &g, 125.0, 25.0, true).len(), 1);
     }
 
+    /// #197: with a long hold or release the drawn attack still peaks
+    /// where its handle sits.
+    #[test]
+    fn envelope_curve_meets_the_attack_handle() {
+        use dreist_formats::Node;
+        for (mode, attack, hold, release) in [("OneShot", 0.3f32, 1.0f32, 0.8f32), ("OneShot", 0.5, 0.9, 1.0), ("Gated", 0.3, 0.0, 1.0), ("OneShot", 0.6, 0.0, 0.0)] {
+            let mut doc = Node::new("root", None);
+            let mut eng = Node::new("Engine", Some("Engine0"));
+            let mut pad = Node::new("Pad", Some("Pad0"));
+            let mut l = Node::new("Layer", Some("Layer0"));
+            l.set("AmpEnvAttack", attack).set("AmpEnvDecay", 0.5).set("AmpEnvSustain", 0.5).set("AmpEnvHold", hold).set("AmpEnvRelease", release);
+            pad.children.push(l);
+            eng.children.push(pad);
+            doc.children.push(eng);
+            let model = Model::new(doc);
+            let pts = envelope_points(&model, 0, 0, 0, true, mode, 1.0, 40.0);
+            let a = attack.powi(4) * 10.0;
+            let peak = pts.iter().find(|p| p.1 >= 1.0).expect("the curve reaches the peak").0 - 1.0;
+            assert!((peak - a).abs() < 0.01, "{mode} attack {attack}: peak at {peak} s, handle at {a} s");
+            assert!(pts.len() < 700, "{}", pts.len());
+        }
+    }
+
     use super::*;
+
+    #[test]
+    fn widen_view_reaches_the_marker() {
+        assert_eq!(widen_view((0.2, 0.3), 0.8), (0.2, 0.6));
+        assert_eq!(widen_view((0.5, 0.25), 0.1), (0.1, 0.65));
+        assert_eq!(widen_view((0.5, 0.5), 1.5), (0.5, 0.5));
+    }
 
     #[test]
     fn display_span_fits_the_envelopes() {
@@ -1612,6 +1730,50 @@ mod tests {
         assert_eq!(display_span(frames, rate, 0, frames, &EnvTimes { one_shot: true, amp: None, free: None }, None), 10_000.0);
         // A drag holds the span.
         assert_eq!(display_span(frames, rate, 0, frames, &times(true, 0.0, 0.0, 0.0, 0.0), Some(17_000.0)), 17_000.0);
+    }
+
+    /// [re:9bdc60]: which side of the loop points the crossfades sit on.
+    #[test]
+    fn loop_fade_sides() {
+        let all = (0.0, 10_000.0);
+        let f = |from: f32, to: f32, rising: bool| Some(LoopFade { from, to, rising });
+        // X = min(0.5 · 0.5 · (799 − 200), 200 − 100) = 100.
+        assert_eq!(loop_fades(100.0, 200.0, 800.0, 0.5, false, false, all), [f(100.0, 200.0, true), f(699.0, 799.0, false)]);
+        assert_eq!(loop_fades(100.0, 200.0, 800.0, 0.5, false, true, all), [f(200.0, 300.0, true), f(799.0, 899.0, false)]);
+        assert_eq!(loop_fades(100.0, 200.0, 800.0, 0.5, true, false, all), [f(799.0, 899.0, false), f(699.0, 799.0, false)]);
+        assert_eq!(loop_fades(100.0, 200.0, 800.0, 0.5, true, true, all), [f(100.0, 200.0, true), f(200.0, 300.0, false)]);
+        // Short fades: a quarter of the loop.
+        assert_eq!(loop_fades(0.0, 200.0, 801.0, 0.25, false, false, all)[0], f(125.0, 200.0, true));
+        // Out of view: only a plain forward loop keeps both.
+        let view = (0.0, 500.0);
+        assert_eq!(loop_fades(100.0, 200.0, 800.0, 0.5, false, false, view), [f(100.0, 200.0, true), f(699.0, 799.0, false)]);
+        assert_eq!(loop_fades(100.0, 200.0, 800.0, 0.5, false, true, view), [f(200.0, 300.0, true), None]);
+        assert_eq!(loop_fades(100.0, 200.0, 800.0, 0.5, true, false, view), [None, None]);
+    }
+
+    #[test]
+    fn fade_curves() {
+        assert_eq!(fade_exponent(0.5), 1.0);
+        assert_eq!(fade_exponent(0.0), 0.5);
+        assert_eq!(fade_exponent(1.0), 3.0);
+        // Rising from the foot (100) to the centre (50), falling back.
+        assert_eq!(fade_y(0.0, 1.0, true, 50.0, 100.0), 100.0);
+        assert_eq!(fade_y(1.0, 1.0, true, 50.0, 100.0), 50.0);
+        assert_eq!(fade_y(0.5, 2.0, false, 50.0, 100.0), 62.5);
+    }
+
+    /// [re:9bdc60]: the loop offsets' cubic mapping.
+    #[test]
+    fn loop_offsets() {
+        // Centre: no bar.
+        assert_eq!(loop_offset_frame(0.5, 0.0, 999.0, 200.0, 600.0, true), None);
+        // Start offset full up: the last frame; half up: 1/8 of the way.
+        assert_eq!(loop_offset_frame(1.0, 0.0, 999.0, 200.0, 600.0, true), Some(999.0));
+        assert_eq!(loop_offset_frame(0.75, 0.0, 999.0, 200.0, 600.0, true), Some(200.0 + (799.0f32 * 0.125).floor()));
+        // Full down: the start marker; end offset full down: loop start + 64.
+        assert_eq!(loop_offset_frame(0.0, 100.0, 999.0, 200.0, 600.0, true), Some(100.0));
+        assert_eq!(loop_offset_frame(0.0, 100.0, 999.0, 200.0, 600.0, false), Some(264.0));
+        assert_eq!(loop_offset_frame(1.0, 100.0, 999.0, 200.0, 600.0, false), Some(999.0));
     }
 
     #[test]

@@ -3,17 +3,17 @@
     <CtrlAnchorPanel name="Anchor" rect="0, 0, 350, 450" enumAnchorEdge="ARLeft" intAnchorPoint="160" style="TriggerDialogPanelStyle">
         <CtrlLabeller rect="25, 5, 320, 440" ARLeft="FNear 25.0000" ARRight="FNear 5.0000" ARTop="FNear 5.0000" ARBottom="FNear 5.0000" displayName="None" enumTextPosition="Above" style="DialogPanelLeftLabellerStyle">
             <CtrlLabeller rect="0, 0, 320, 20" ARLeft="FNear 0.0000" ARRight="FNear 0.0000" ARTop="FNear 0.0000" enumTextPosition="Right" intTextOffset="4" style="DialogPanelLeftLabellerStyle">
-                <CtrlButton name="TStart" rect="0, 0, 14, 14" displayName="Reset at transport start" style="DefaultCheckboxButtonStyle" />
+                <CtrlButton name="TStart" rect="0, 0, 14, 14" displayName="Reset at transport start" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
             </CtrlLabeller>
             <CtrlLabeller rect="0, 40, 320, 25" ARLeft="FNear 0.0000" ARRight="FNear 0.0000" displayName="Reset on Engine Pattern Change" enumTextPosition="Right" intTextOffset="4" style="DialogPanelLeftLabellerStyle">
-                <CtrlButton name="E1" rect="0, 5, 14, 14" displayName="1" style="DefaultCheckboxButtonStyle" />
-                <CtrlButton name="E2" rect="35, 5, 14, 14" displayName="2" style="DefaultCheckboxButtonStyle" />
-                <CtrlButton name="E3" rect="70, 5, 14, 14" displayName="3" style="DefaultCheckboxButtonStyle" />
-                <CtrlButton name="E4" rect="105, 5, 14, 14" displayName="4" style="DefaultCheckboxButtonStyle" />
-                <CtrlButton name="E5" rect="140, 5, 14, 14" displayName="5" style="DefaultCheckboxButtonStyle" />
-                <CtrlButton name="E6" rect="175, 5, 14, 14" displayName="6" style="DefaultCheckboxButtonStyle" />
-                <CtrlButton name="E7" rect="210, 5, 14, 14" displayName="7" style="DefaultCheckboxButtonStyle" />
-                <CtrlButton name="E8" rect="245, 5, 14, 14" displayName="8" style="DefaultCheckboxButtonStyle" />
+                <CtrlButton name="E1" rect="0, 5, 14, 14" displayName="1" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
+                <CtrlButton name="E2" rect="35, 5, 14, 14" displayName="2" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
+                <CtrlButton name="E3" rect="70, 5, 14, 14" displayName="3" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
+                <CtrlButton name="E4" rect="105, 5, 14, 14" displayName="4" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
+                <CtrlButton name="E5" rect="140, 5, 14, 14" displayName="5" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
+                <CtrlButton name="E6" rect="175, 5, 14, 14" displayName="6" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
+                <CtrlButton name="E7" rect="210, 5, 14, 14" displayName="7" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
+                <CtrlButton name="E8" rect="245, 5, 14, 14" displayName="8" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
             </CtrlLabeller>
             <CtrlLabeller rect="0, 70, 320, 30" ARLeft="FNear 0.0000" ARRight="FNear 0.0000" ARTop="FNear 70.0000" enumTextPosition="Right" intTextOffset="4" style="DialogPanelLeftLabellerStyle">
                 <CtrlPopupButton name="ShowEng" rect="0, 5, 50, 20" displayName="Show engine" style="DefaultPopupButtonStyle" />

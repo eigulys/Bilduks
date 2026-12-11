@@ -1,5 +1,5 @@
 <root>
     <Effect name="Effect" version="2" EffectType="Amber Chorus" Mix="0.7249999642372131" Parameter0="1" Parameter1="0.2500000298023224" Parameter2="0.9000000953674316" Parameter3="1">
-        <VFixedString_260 name="PresetName" string="C:\Users\lawrence_fx\Documents\FXpansion\Geist2\Effects\Amber Chorus\Classic Flange.fxpreset" />
+        <VFixedString_260 name="PresetName" string="Classic Flange" />
     </Effect>
 </root>

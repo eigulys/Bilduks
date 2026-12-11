@@ -1,5 +1,5 @@
 <root>
     <Effect name="Effect" version="2" EffectType="Shaped Distortion" Mix="0.4799999594688416" Parameter0="0.5" Parameter1="1" Parameter2="1" Parameter3="1" Parameter4="0.4626511931419373" Parameter5="1">
-        <VFixedString_260 name="PresetName" string="C:\Users\lawrence_fx\Documents\FXpansion\Geist2\Effects\Shaped Distortion\Pink Crumble.fxpreset" />
+        <VFixedString_260 name="PresetName" string="Pink Crumble" />
     </Effect>
 </root>

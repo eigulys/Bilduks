@@ -4,13 +4,14 @@
 //! The devices come from the audio / MIDI settings panels
 //! (`dreist_editor::devices`, options `Standalone*`); nih-plug's command
 //! line flags (`--output-device`, `--midi-input`, ...) override them.
+//! When the stored devices can't be opened (unplugged, renamed, or a rate
+//! the device doesn't run at), it starts again on the system defaults.
 
 use dreist_plugin::DreistPlugin;
 use nih_plug::prelude::*;
 
-/// Command line plus the stored device choices for flags not given.
-fn args(mut args: Vec<String>) -> Vec<String> {
-    let o = dreist_editor::options::Options::load();
+/// Command line plus the device choices `s` for flags not given.
+fn args(mut args: Vec<String>, s: &dreist_editor::devices::Settings) -> Vec<String> {
     let given = |args: &[String], flag: &str| {
         // nih-plug's one-letter forms of the flags set here.
         let short = match flag {
@@ -21,7 +22,6 @@ fn args(mut args: Vec<String>) -> Vec<String> {
         };
         args.iter().any(|a| a == flag || a.starts_with(&format!("{flag}=")) || short.is_some_and(|s| a.starts_with(s)))
     };
-    let s = dreist_editor::devices::Settings::load(&o);
     // The system backend even when JACK is installed (nih-plug's "auto"
     // prefers JACK).
     let backend = if cfg!(windows) {
@@ -75,10 +75,15 @@ fn main() {
             }
         }
     }
-    let args = args(rest);
+    let options = dreist_editor::options::Options::load();
+    let stored = dreist_editor::devices::Settings::load(&options);
+    let defaults =
+        dreist_editor::devices::Settings { output: String::new(), input: String::new(), rate: 0, buffer: dreist_editor::devices::DEFAULT_BUFFER, midi_in: String::new(), midi_out: String::new() };
+    let fallback = args(rest.clone(), &defaults);
+    let args = args(rest, &stored);
     // While playing, hold the performance power profile (Linux; option
     // `HoldPerformanceWhilePlaying`, on by default).
-    dreist_host::power::set_enabled(dreist_editor::options::Options::load().bool("HoldPerformanceWhilePlaying", true));
+    dreist_host::power::set_enabled(options.bool("HoldPerformanceWhilePlaying", true));
     dreist_host::power::start(
         "Dreist",
         Box::new(|line: &str| {
@@ -97,7 +102,12 @@ fn main() {
             &args,
         );
     }
-    nih_export_standalone_with_args::<DreistPlugin, _>(args);
+    // nih-plug returns false without opening a window when the devices or
+    // the rate can't be opened.
+    if !nih_export_standalone_with_args::<DreistPlugin, _>(args.clone()) && args != fallback {
+        eprintln!("Could not open the audio or MIDI devices in the settings, starting with the system defaults");
+        nih_export_standalone_with_args::<DreistPlugin, _>(fallback);
+    }
     if let Some(status) = dreist_engine::diag::end_run() {
         std::process::exit(status);
     }

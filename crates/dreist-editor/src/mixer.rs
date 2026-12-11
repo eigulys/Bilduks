@@ -50,7 +50,7 @@ pub enum Kind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Channel {
+pub(crate) enum Channel {
     Engine(usize),
     Aux(usize),
     Master,
@@ -70,6 +70,23 @@ pub fn output_items() -> Vec<String> {
             _ => format!("Aux {}", i - 33),
         })
         .collect()
+}
+
+/// The first output location a channel's OutputCombo lists: engine and aux
+/// strips start at Master, so their Parent shows as Master (item
+/// max(location − 1, 0), `EditorMixerEngineChannel::UpdateChannel` 0x38cdb0,
+/// `EditorMixerAuxChannel::UpdateChannel` 0x1b7c50); pads and layers list
+/// Parent too.
+fn first_output(ch: Channel) -> usize {
+    match ch {
+        Channel::Engine(_) | Channel::Aux(_) => 1,
+        _ => 0,
+    }
+}
+
+/// The OutputCombo text of a channel routed to `location`.
+pub(crate) fn output_text(ch: Channel, location: usize) -> String {
+    output_items()[location.max(first_output(ch)).min(37)].clone()
 }
 
 /// Item index of a stored `OutputLocation` name (unknown → Parent).
@@ -420,7 +437,10 @@ impl Mixer {
                 _ => dreist_formats::params::UNITY_GAIN,
             };
             let gain = attr_f32(node, gain_key, gain_default);
-            let pan = attr_f32(node, "Pan", 0.5);
+            let pan = match ch {
+                Channel::Layer(_) => attr_f32(node, LayerParam::Pan.name(), 0.5),
+                _ => attr_f32(node, "Pan", 0.5),
+            };
             let pitch = match ch {
                 Channel::Layer(_) => attr_f32(node, LayerParam::CoarseTune.name(), 0.5),
                 _ => attr_f32(node, "Pitch", 0.5),
@@ -434,7 +454,7 @@ impl Mixer {
                 None => crate::options::Options::load().bool("AuxesArePreFade", false),
             };
             let sends: Vec<f32> = (0..4).map(|k| attr_f32(node, &dreist_formats::params::aux_send_name(k), 0.0)).collect();
-            let output = output_items()[output_index(node.and_then(|n| n.attr("OutputLocation")).unwrap_or("Parent"))].clone();
+            let output = output_text(ch, output_index(node.and_then(|n| n.attr("OutputLocation")).unwrap_or("Parent")));
             // [re:01fdd4]: FxIndi k lit when slot k
             // holds an effect.
             let fx_on: Vec<bool> = (0..6)
@@ -454,44 +474,55 @@ impl Mixer {
                 (false, true) => TITLE_SUB,
                 _ => TITLE,
             };
+            // The original's layer mixer disables an empty layer's gain,
+            // pan, name, mute, solo, output and sends.
+            let live = match ch {
+                Channel::Layer(k) => model.layer(e, p, k).valid,
+                _ => true,
+            };
             strip.overload = "MixerStrip".into();
-            strip.walk_mut(&mut |k: &mut Ctrl| match k.name.as_str() {
-                "NameLabel" => {
-                    if k.class != "CtrlLabel" {
-                        k.text = label.clone();
-                    }
-                    if k.class == "CtrlTextBox" {
-                        k.style = title.to_string();
-                    }
+            strip.walk_mut(&mut |k: &mut Ctrl| {
+                if matches!(k.name.as_str(), "NameLabel" | "GainSlider" | "PanKnob" | "MuteButton" | "SoloButton" | "OutputCombo") || k.name.starts_with("SendKnob") {
+                    k.enabled = live;
                 }
-                "GainSlider" => k.value = gain,
-                "PanKnob" => k.value = pan,
-                // [re:ab799e] hides Pitch
-                // (disabled); the engine ([re:05d928]) and pad
-                // ([re:a584ed]) channels show it again, layer and aux keep it
-                // hidden. The master strip's knob is the master tune.
-                "Pitch" => {
-                    k.value = pitch;
-                    k.visible = matches!(ch, Channel::Engine(_) | Channel::Pad(_) | Channel::Master);
-                }
-                "MuteButton" => k.on = mute,
-                "PrePostButton" => k.on = pre_fade,
-                "SoloButton" => k.on = solo,
-                "SendPanel" if has_sends => k.visible = mode == 1,
-                "MixPanel" if has_sends => k.visible = mode == 0,
-                "OutputCombo" => k.text = output.clone(),
-                n if n.starts_with("FxIndi") => {
-                    if let Ok(i) = n[6..].parse::<usize>() {
-                        k.on = fx_on.get(i).copied().unwrap_or(false);
-                        k.enabled = false;
+                match k.name.as_str() {
+                    "NameLabel" => {
+                        if k.class != "CtrlLabel" {
+                            k.text = label.clone();
+                        }
+                        if k.class == "CtrlTextBox" {
+                            k.style = title.to_string();
+                        }
                     }
-                }
-                n if n.starts_with("SendKnob") => {
-                    if let Ok(i) = n[8..].parse::<usize>() {
-                        k.value = sends.get(i).copied().unwrap_or(0.0);
+                    "GainSlider" => k.value = gain,
+                    "PanKnob" => k.value = pan,
+                    // [re:ab799e] hides Pitch
+                    // (disabled); the engine ([re:05d928]) and pad
+                    // ([re:a584ed]) channels show it again, layer and aux keep it
+                    // hidden. The master strip's knob is the master tune.
+                    "Pitch" => {
+                        k.value = pitch;
+                        k.visible = matches!(ch, Channel::Engine(_) | Channel::Pad(_) | Channel::Master);
                     }
+                    "MuteButton" => k.on = mute,
+                    "PrePostButton" => k.on = pre_fade,
+                    "SoloButton" => k.on = solo,
+                    "SendPanel" if has_sends => k.visible = mode == 1,
+                    "MixPanel" if has_sends => k.visible = mode == 0,
+                    "OutputCombo" => k.text = output.clone(),
+                    n if n.starts_with("FxIndi") => {
+                        if let Ok(i) = n[6..].parse::<usize>() {
+                            k.on = fx_on.get(i).copied().unwrap_or(false);
+                            k.enabled = false;
+                        }
+                    }
+                    n if n.starts_with("SendKnob") => {
+                        if let Ok(i) = n[8..].parse::<usize>() {
+                            k.value = sends.get(i).copied().unwrap_or(0.0);
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
             });
         }
     }
@@ -512,6 +543,39 @@ impl Mixer {
             Channel::Pad(k) => model.pad_name(e, k).unwrap_or_else(|| format!("Pad {}", k + 1)),
             Channel::Layer(k) => model.layer_name(e, model.pad[e], k).unwrap_or_else(|| format!("Layer {}", k + 1)),
         }
+    }
+
+    /// [re:cd91fd]: the strips' gain, pan, pitch and send controls show the
+    /// strips' live values (their base value before anything played), and
+    /// the page's effect chain its own. Returns the moved marks.
+    pub(crate) fn live_marks(&self, app: &mut App, model: &Model, live: &dreist_engine::livemod::LiveSnapshot) -> Vec<Vec<usize>> {
+        let e = model.engine;
+        let mut out = self.fx.as_ref().map(|f| f.live_marks(app, live)).unwrap_or_default();
+        let Some(sp) = self.scroller.clone() else { return out };
+        let strips: Vec<Option<[f32; dreist_engine::livemod::STRIP]>> = self
+            .shown
+            .iter()
+            .map(|ch| match ch {
+                Channel::Engine(k) => live.engine_strips.get(*k).copied(),
+                Channel::Pad(k) if live.view.engine == e => live.pad_strips.get(*k).copied(),
+                Channel::Layer(k) if live.view.engine == e && live.view.pad == model.pad[e] => live.layer_strips.get(*k).copied(),
+                _ => None,
+            })
+            .collect();
+        for (i, vals) in strips.into_iter().enumerate() {
+            let Some(vals) = vals else { continue };
+            let strip = [sp.clone(), vec![i]].concat();
+            out.extend(crate::model::mark_under(app, &strip, &mut |c| {
+                let k = match c.name.as_str() {
+                    "GainSlider" => 0,
+                    "PanKnob" => 1,
+                    "Pitch" => 2,
+                    n => 3 + n.strip_prefix("SendKnob")?.parse::<usize>().ok().filter(|k| *k < 4)?,
+                };
+                Some((vals[k], true))
+            }));
+        }
+        out
     }
 
     /// The control at `path` belongs to an effect in this mixer's chain.
@@ -765,7 +829,7 @@ impl Mixer {
                 return true;
             }
             if let Some(ch) = self.output_menu.take() {
-                let v = (*index).min(37) as f32;
+                let v = (*index + first_output(ch)).min(37) as f32;
                 let cmd = match ch {
                     Channel::Engine(k) => msg(id::SET_ENGINE_OUTPUT, &[k as i32], &[v]),
                     Channel::Pad(k) => msg(id::SET_PAD_OUTPUT, &[e, k as i32], &[v]),
@@ -816,9 +880,10 @@ impl Mixer {
                 let Some((ch, _)) = self.hit(app, path) else { return false };
                 let used = used_outputs(&model.doc);
                 let current = app.ctrl(path).map(|c| c.text.clone()).unwrap_or_default();
+                let first = first_output(ch);
                 let items = output_items();
-                let checked = items.iter().position(|t| *t == current);
-                let labels = items.into_iter().enumerate().map(|(i, t)| if i > 1 && used.contains(&i) { format!("\u{25a0} {t}") } else { t }).collect();
+                let checked = items.iter().skip(first).position(|t| *t == current);
+                let labels = items.into_iter().enumerate().skip(first).map(|(i, t)| if i > 1 && used.contains(&i) { format!("\u{25a0} {t}") } else { t }).collect();
                 app.open_menu(path, labels, checked);
                 self.output_menu = Some(ch);
                 return true;

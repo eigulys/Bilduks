@@ -279,6 +279,15 @@ impl PadMenu {
         app.open_menu(anchor, labels, None);
     }
 
+    /// A layer sub menu (the layers an item acts on): at the pointer,
+    /// over the item that opened it, not back under the pad.
+    fn show_sub(&mut self, app: &mut App, anchor: &[usize], pad: usize, items: Vec<(String, PadAction, bool)>) {
+        self.show(app, anchor, pad, items);
+        if let Some(m) = app.menu.take() {
+            app.open_menu_at_pointer(anchor, m.items, m.checked);
+        }
+    }
+
     /// `ConstructPadMenu` for pad `p`. With other pads selected too the
     /// original drops cut/copy/paste, the layer, rename, move and sample
     /// items, and "Clear pad" stays disabled (its enable flag is only set by
@@ -341,7 +350,7 @@ impl PadMenu {
         let Some((p, actions, _)) = self.open.take() else { return Outcome::default() };
         let a = actions.get(index).copied().unwrap_or(PadAction::None);
         let e = model.engine;
-        let rebuild = |model: &Model, out: &mut Vec<Command>| out.push(model.rebuild_command());
+        let rebuild = |model: &mut Model, out: &mut Vec<Command>| out.push(model.rebuild_command());
         let layer_items = |model: &Model, f: &dyn Fn(usize) -> PadAction, need_unlocked: bool| -> Vec<(String, PadAction, bool)> {
             (0..LAYERS)
                 .filter(|&l| model.layer(e, p, l).valid)
@@ -371,7 +380,7 @@ impl PadMenu {
             PadAction::None => Outcome::default(),
             PadAction::ClearLayerMenu => {
                 let items = layer_items(model, &PadAction::ClearLayer, true);
-                self.show(app, anchor, p, items);
+                self.show_sub(app, anchor, p, items);
                 Outcome::default()
             }
             PadAction::PathMenu | PadAction::ParentMenu | PadAction::RevealMenu | PadAction::SaveMenu => {
@@ -382,7 +391,7 @@ impl PadMenu {
                     _ => &PadAction::Reveal,
                 };
                 let items = layer_items(model, f, false);
-                self.show(app, anchor, p, items);
+                self.show_sub(app, anchor, p, items);
                 Outcome::default()
             }
             PadAction::SwapMenu | PadAction::CopyMenu | PadAction::MoveMenu => {
@@ -608,7 +617,7 @@ pub fn bank_action(model: &mut Model, clip: &mut Clipboard, b: usize, index: usi
     use dreist_engine::binding::id;
     let e = model.engine;
     let pads: Vec<usize> = (b * 16..b * 16 + 16).collect();
-    let rebuild = |model: &Model, out: &mut Vec<Command>| out.push(model.rebuild_command());
+    let rebuild = |model: &mut Model, out: &mut Vec<Command>| out.push(model.rebuild_command());
     let set = |model: &mut Model, out: &mut Vec<Command>, kind: u32, on: bool| {
         for &p in &pads {
             let c = crate::command::msg(kind, &[e as i32, p as i32], &[on as i32 as f32]);

@@ -1,5 +1,5 @@
 <root>
     <Effect name="Effect" version="2" EffectType="Maul" Mix="0.7849999666213989" Parameter0="1" Parameter1="0.2749999761581421" Parameter2="1" Parameter4="0.6200000047683716" Parameter5="0.2699999809265137" Parameter6="0.9700000286102295" Parameter7="0.8750000596046448" Parameter8="0.6200000047683716">
-        <VFixedString_260 name="PresetName" string="C:\Users\lawrence_fx\Documents\FXpansion\Geist2\Effects\Maul\SR Swamp.fxpreset" />
+        <VFixedString_260 name="PresetName" string="SR Swamp" />
     </Effect>
 </root>

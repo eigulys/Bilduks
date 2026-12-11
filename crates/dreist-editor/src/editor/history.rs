@@ -60,12 +60,14 @@ impl Editor {
         if self.slicer.open {
             return self.slicer.undo_step(&mut self.model, redo, &mut self.outbox);
         }
+        let name = self.history.labels(redo).first().map(|s| s.to_string()).unwrap_or_default();
         let current = std::mem::replace(&mut self.model.doc, dreist_formats::Node::new("root", None));
         // The metronome settings are not undone.
         match self.history.step(redo, current, header::carry_metronome) {
             Ok(doc) => {
                 self.model.doc = doc;
                 self.outbox.push(self.model.rebuild_command());
+                self.show_undo_popup(redo, &name);
                 true
             }
             Err(current) => {

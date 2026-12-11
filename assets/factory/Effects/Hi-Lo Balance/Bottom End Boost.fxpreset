@@ -1,5 +1,5 @@
 <root>
     <Effect name="Effect" version="2" EffectType="Hi-Lo Balance" Mix="0.4250000417232513" Parameter1="0.2650000154972076">
-        <VFixedString_260 name="PresetName" string="C:\Users\lawrence_fx\Documents\FXpansion\Geist2\Effects\Hi-Lo Balance\Bottom End Boost.fxpreset" />
+        <VFixedString_260 name="PresetName" string="Bottom End Boost" />
     </Effect>
 </root>

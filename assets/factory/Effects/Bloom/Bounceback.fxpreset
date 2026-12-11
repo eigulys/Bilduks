@@ -1,5 +1,5 @@
 <root>
     <Effect name="Effect" version="2" EffectType="Bloom" Mix="0.3400000035762787" Parameter1="0.3549999594688416" Parameter2="0.08000003546476364" Parameter3="0.9049999713897705" Parameter4="1" Parameter7="1">
-        <VFixedString_260 name="PresetName" string="C:\Users\lawrence_fx\Documents\FXpansion\Geist2\Effects\Bloom\Bounceback.fxpreset" />
+        <VFixedString_260 name="PresetName" string="Bounceback" />
     </Effect>
 </root>

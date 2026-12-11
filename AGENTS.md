@@ -70,6 +70,12 @@ with the reason.
     cargo clippy --workspace --all-targets -- -D warnings
     cargo fmt --all --check
     python3 -m pip install -r scripts/requirements.txt   # once, for uigen.py --check
+    cargo test -p dreist-editor --lib ui_regress -- --ignored   # UI regression suite
+    commons/tools/smoke.sh Dreist     # built bundles: plugins load and activate, the app starts and quits (xvfb-run on Linux)
+
+The UI regression suite (`crates/dreist-editor/src/ui_regress.rs`, commons `dreist_gui::uicheck`) runs on
+non-draft pull requests (`ui.yml`). `platforms.yml` builds, runs the suite and smoke-tests the bundles on
+every released system for pull requests into main.
 
 Debug runs of the standalone (`dreist_engine::diag`; README "Debug runs") drive playback tests
 without clicking: `dreist --debug --debug-json --play <project> --until-end --fail-on-late 0`.

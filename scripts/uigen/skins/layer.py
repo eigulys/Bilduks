@@ -114,7 +114,8 @@ def stretch():
 
 def envelope(name, title, p):
     w = 150
-    faders = [N("TransmodSlider", f"{p}{s}", (i * 20, 5, 16, 132), displayName=s[0], style="TransmodSliderStyle")
+    # A wider modulation strip than the original's 0.25 (6 px of 16).
+    faders = [N("TransmodSlider", f"{p}{s}", (i * 20, 5, 16, 132), displayName=s[0], style="TransmodSliderStyle", realModDim=0.375)
               for i, s in enumerate(["Attack", "Decay", "Hold", "Sustain", "Release"])]
     curves = [knob(f"{p}{s}Curve", f"{s[0]}-C", 4, 6 + i * PITCH + min(i, 1), True)
               for i, s in enumerate(["Attack", "Decay", "Release"])]

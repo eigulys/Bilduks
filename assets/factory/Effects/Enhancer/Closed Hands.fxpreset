@@ -1,5 +1,5 @@
 <root>
     <Effect name="Effect" version="2" EffectType="Enhancer" Mix="0.3350000083446503" Parameter1="0.6666666865348816" Parameter2="0.6299999952316284">
-        <VFixedString_260 name="PresetName" string="C:\Users\lawrence_fx\Documents\FXpansion\Geist2\Effects\Enhancer\Closed Hands.fxpreset" />
+        <VFixedString_260 name="PresetName" string="Closed Hands" />
     </Effect>
 </root>

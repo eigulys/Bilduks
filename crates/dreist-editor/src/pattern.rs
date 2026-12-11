@@ -8,13 +8,15 @@
 //!   `colAltFill` ([re:ac984a]);
 //! - the selected track's row in `colSelectedTrack` ([re:5a68a7]);
 //! - grid lines: one per step in `colGridBeat`, every 4th in `colGridBar`,
-//!   and track separators in `colGridBar` α0.35 ([re:60f2b5], [re:ecd2fe]);
+//!   and track separators in `colGridBar` α0.35, every 4th track's in full
+//!   ([re:60f2b5], [re:ecd2fe]);
 //! - steps ([re:cef393], [re:b3cfd7]): inset
 //!   2/1/4/3 when the row is ≥ 10 px, rounded rect radius 2 (or h/4 when
 //!   small) in `colStep` (selected steps `colSelected`) at alpha
 //!   `vel·0.85 + 0.15`; repeats subdivide one-shot steps;
 //! - beyond the track length: `colOverlay` (track drawing);
-//! - the current step column in `colPosition` ([re:bfe463]);
+//! - the current step column in `colPosition`, the first step while
+//!   stopped ([re:bfe463]);
 //! - pattern power off: `colPowerOverlay` α0.3 and "Pattern power off"
 //!   ([re:33022b]);
 //! - timeline: a line and the step number every 4 steps (every 16 when
@@ -204,7 +206,7 @@ struct EventMenu {
 /// A press on a selected step: dragging across steps or tracks moves the
 /// selection (Alt copies it), dragging up or down changes the selected
 /// steps' Drag Edits lane.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 struct SelDrag {
     from: (usize, usize),
     to: (usize, usize),
@@ -215,6 +217,11 @@ struct SelDrag {
     /// None until the drag declares itself: Some(true) moves, Some(false)
     /// edits values.
     moving: Option<bool>,
+    /// The pattern and the selection when the press began: a move is shown
+    /// live, each change redone from these ([re:9a41d7]).
+    start: (PatternData, std::collections::BTreeSet<(usize, usize)>),
+    /// The move shown now: (tracks, steps, copy).
+    shown: (isize, isize, bool),
 }
 
 /// Lanes offered by "Drag Edits..." ([re:4120dd] 0..0x27 without
@@ -592,6 +599,8 @@ pub struct GridLayout {
     pub tracks: usize,
     /// Tracks in the bank (16 or 64).
     pub total_tracks: usize,
+    /// Rows scrolled past at the top (0: the bank's highest pad on top).
+    pub first_row: usize,
     pub row_h: f32,
     pub step_w: f32,
     /// Steps in the pattern.
@@ -618,35 +627,60 @@ impl GridLayout {
         let visible_steps = ((w as f32 / step_w).floor() as usize).clamp(1, steps);
         let first_step = view.h_scroll.min(steps - visible_steps);
         let track_y = (0..rows_fit).map(|r| r as f32 * row_h).collect();
-        GridLayout { first_track: first + first_row, tracks: rows_fit, total_tracks: count, row_h, step_w, steps, first_step, visible_steps, track_y, graphs: Vec::new() }
+        // Rows stack bottom-up: the bank's first pad is the bottom row
+        // ([re:3fa719] [re:a0c126]).
+        let first_track = first + count - rows_fit - first_row;
+        GridLayout { first_track, tracks: rows_fit, total_tracks: count, first_row, row_h, step_w, steps, first_step, visible_steps, track_y, graphs: Vec::new() }
     }
 
     /// MultiTrack layout (track dimensions [re:b32367]): each opened
     /// track is followed by one graph row per lane, max(2·row height, 75)
-    /// px high; rows start at the scrolled-to track.
+    /// px high, the last lane nearest the track ([re:df544e]); rows start
+    /// at the scrolled-to track, the highest pad on top.
     pub fn compute_multi(model: &Model, pat: &PatternData, w: i32, h: i32, lanes_of: &dyn Fn(usize) -> Vec<usize>) -> GridLayout {
         let mut lay = GridLayout::compute(model, pat, w, h);
         let view = model.pattern_view[model.engine];
         let (first, count) = model.visible_pads();
         let graph_h = (lay.row_h * 2.0).max(75.0).floor();
-        let first_row = view.v_scroll.min(count.saturating_sub(1));
+        // Scrolling stops once the last track's rows reach the bottom.
+        let (mut below, mut last_first) = (0.0f32, 0);
+        let top = first + count - 1;
+        for r in (0..count).rev() {
+            below += lay.row_h + lanes_of(top - r).len() as f32 * graph_h;
+            if below > h as f32 {
+                last_first = r + 1;
+                break;
+            }
+        }
+        let first_row = view.v_scroll.min(last_first.min(count.saturating_sub(1)));
         let (mut y, mut track_y, mut graphs) = (0.0f32, Vec::new(), Vec::new());
-        for t in first + first_row..first + count {
+        for t in (first..=top - first_row).rev() {
             if y >= h as f32 && !track_y.is_empty() {
                 break;
             }
             track_y.push(y);
             y += lay.row_h;
-            for (slot, lane) in lanes_of(t).into_iter().enumerate() {
+            for (slot, lane) in lanes_of(t).into_iter().enumerate().rev() {
                 graphs.push(GraphRow { track: t, slot, lane, y, h: graph_h });
                 y += graph_h;
             }
         }
-        lay.first_track = first + first_row;
         lay.tracks = track_y.len().max(1);
+        lay.first_track = top - first_row + 1 - lay.tracks;
+        lay.first_row = first_row;
         lay.track_y = if track_y.is_empty() { vec![0.0] } else { track_y };
         lay.graphs = graphs;
         lay
+    }
+
+    /// The track drawn in visible row `row` (rows count from the top).
+    pub fn track(&self, row: usize) -> usize {
+        (self.first_track + self.tracks - 1).saturating_sub(row)
+    }
+
+    /// The visible row of `track`, clamped to the visible rows.
+    pub fn row_of(&self, track: usize) -> usize {
+        (self.first_track + self.tracks - 1).saturating_sub(track).min(self.tracks - 1)
     }
 
     /// Top of visible track row `row`.
@@ -672,13 +706,19 @@ impl GridLayout {
         RectF::new(self.step_x(step), self.row_y(row), self.step_w, self.row_h)
     }
 
+    /// The step column at `x`, clamped to the visible steps.
+    pub fn step_at(&self, x: f32) -> usize {
+        let r = self.step_range();
+        (self.first_step + (x.max(0.0) / self.step_w.max(1.0)) as usize).clamp(r.start, r.end.saturating_sub(1).max(r.start))
+    }
+
     pub fn hit(&self, x: f32, y: f32) -> Option<(usize, usize)> {
         if x < 0.0 || y < 0.0 {
             return None;
         }
         let row = self.track_y.iter().position(|&ty| y >= ty && y < ty + self.row_h)?;
         let step = self.first_step + (x / self.step_w) as usize;
-        (row < self.tracks && step < self.steps).then_some((self.first_track + row, step))
+        (row < self.tracks && step < self.steps).then_some((self.track(row), step))
     }
 }
 
@@ -963,13 +1003,13 @@ impl PatternPanel {
         }
         let Some(row) = (0..lay.tracks).find(|&r| {
             let ry = lay.row_y(r);
-            let len = pat.tracks.get(lay.first_track + r).map(|t| t.length as usize).filter(|l| *l > 0).unwrap_or(pat.steps as usize);
+            let len = pat.tracks.get(lay.track(r)).map(|t| t.length as usize).filter(|l| *l > 0).unwrap_or(pat.steps as usize);
             let mx = Self::marker_x(lay, len, w);
             x >= mx && x < mx + MARKER_W && y >= ry && y < ry + lay.row_h.min(MARKER_H)
         }) else {
             return false;
         };
-        let track = lay.first_track + row;
+        let track = lay.track(row);
         if kind == MouseKind::RightDown {
             send(track, pat.steps as usize, out);
         } else {
@@ -1092,7 +1132,7 @@ impl PatternPanel {
         let lay = self.layout_of(model, &pat, g.rect.w, g.rect.h);
         // Scroll bars: visible fraction and position.
         let vfrac = lay.tracks as f32 / lay.total_tracks as f32;
-        let vpos = if lay.total_tracks > lay.tracks { (lay.first_track - model.visible_pads().0) as f32 / (lay.total_tracks - lay.tracks) as f32 } else { 0.0 };
+        let vpos = if lay.total_tracks > lay.tracks { lay.first_row as f32 / (lay.total_tracks - lay.tracks) as f32 } else { 0.0 };
         let hfrac = lay.visible_steps as f32 / lay.steps as f32;
         let hpos = if lay.steps > lay.visible_steps { lay.first_step as f32 / (lay.steps - lay.visible_steps) as f32 } else { 0.0 };
         set(app, "VScrollBar", &|c| {
@@ -1107,12 +1147,12 @@ impl PatternPanel {
             self.grid_w.set(g.rect.w);
         }
         let selected = model.pad[e];
-        let names: Vec<String> = (0..lay.tracks).map(|r| model.pad_name(e, lay.first_track + r).unwrap_or_else(|| format!("Pad {}", lay.first_track + r + 1))).collect();
-        let gains: Vec<f32> = (0..lay.tracks).map(|r| model.pad_gain(e, lay.first_track + r)).collect();
+        let names: Vec<String> = (0..lay.tracks).map(|r| model.pad_name(e, lay.track(r)).unwrap_or_else(|| format!("Pad {}", lay.track(r) + 1))).collect();
+        let gains: Vec<f32> = (0..lay.tracks).map(|r| model.pad_gain(e, lay.track(r))).collect();
         let multi = self.multi;
         set(app, "View", &|c| c.on = !multi);
         self.apply_view(app);
-        let open: Vec<bool> = (0..lay.tracks).map(|r| self.auto_open.contains(&(e, lay.first_track + r))).collect();
+        let open: Vec<bool> = (0..lay.tracks).map(|r| self.auto_open.contains(&(e, lay.track(r)))).collect();
         let (Some(rp), Some(t)) = (self.rows.clone(), self.row_template.clone()) else { return };
         let auto_t = self.auto_template.clone();
         let Some(rows) = app.ctrl_mut(&rp) else { return };
@@ -1152,7 +1192,7 @@ impl PatternPanel {
                 continue;
             }
             let Some(r) = row.attr("trackRow").and_then(|v| v.parse::<usize>().ok()) else { continue };
-            let track = lay.first_track + r;
+            let track = lay.track(r);
             let is_open = open.get(r).copied().unwrap_or(false);
             // The disclosure button draws an arrow, not its skin text:
             // right when closed, down when the graphs are open.
@@ -1441,7 +1481,13 @@ impl PatternPanel {
                     10 => send_all(out, &vals.iter().rev().copied().collect::<Vec<_>>()),
                     12 => {
                         self.graph_menu = Some(true);
-                        app.open_menu(anchor, INSERTABLE.iter().map(|s| s.to_string()).collect(), None);
+                        let items = INSERTABLE.iter().map(|s| s.to_string()).collect();
+                        // From a graph row's menu: at the pointer, as that one.
+                        if self.graph_target.is_some() {
+                            app.open_menu_at_pointer(anchor, items, None);
+                        } else {
+                            app.open_menu(anchor, items, None);
+                        }
                         return false;
                     }
                     _ => {}
@@ -1480,7 +1526,7 @@ impl PatternPanel {
                 v.v_scroll = (v.v_scroll as i32 - dy.signum() as i32).max(0) as usize;
                 // Clamp through the layout.
                 if let Some(lay) = self.layout(app, model) {
-                    model.pattern_view[e].v_scroll = lay.first_track - model.visible_pads().0;
+                    model.pattern_view[e].v_scroll = lay.first_row;
                 }
                 true
             }
@@ -1510,19 +1556,15 @@ impl PatternPanel {
                     return self.graph_edit(app, model, path, *kind, *x, *y - gy, gh, t, l, &lay, out);
                 }
                 let pat = model.pattern(e, cur as usize);
-                // A brush keeps its press track wherever the pointer moves, so
-                // a vertical value drag can travel the whole grid (and past
-                // it) over the full range; the step follows x. A selection
-                // drag edits values only off the rows, so a drag onto another
-                // step or track still moves it. Presses need a real hit.
-                let step_at = (lay.first_step + (*x / lay.step_w).max(0.0) as usize).min(lay.first_step + lay.visible_steps - 1);
-                let stroke = if *kind == MouseKind::Drag { self.brush.map(|b| b.track).or_else(|| self.sel_drag.as_ref().map(|d| d.from.0)) } else { None };
-                let grid_pos = match stroke {
-                    Some(t) if self.brush.is_some() => Some((t, step_at)),
-                    Some(t) => lay.hit(*x, *y).or(Some((t, step_at))),
-                    None => lay.hit(*x, *y),
-                };
-                let Some((track, step)) = grid_pos else {
+                // A brush drag keeps its track wherever the pointer goes
+                // (other rows, outside the grid), so the vertical drag
+                // reaches the whole range (#199, [re:8e5320]).
+                let brushing = (*kind == MouseKind::Drag && self.erase.is_none() && self.band.is_none() && self.sel_drag.is_none()).then_some(self.brush).flatten();
+                // A selection drag likewise keeps its steps outside the grid:
+                // a value drag goes on changing them, a move keeps its last
+                // target, and the release ends the drag.
+                let held = matches!(kind, MouseKind::Drag | MouseKind::Up).then(|| self.sel_drag.as_ref().map(|d| if d.moving == Some(true) { d.to } else { d.from })).flatten();
+                let Some((track, step)) = brushing.map(|b| (b.track, lay.step_at(*x))).or_else(|| lay.hit(*x, *y)).or(held) else {
                     if *kind == MouseKind::Up {
                         self.brush = None;
                         self.erase = None;
@@ -1531,8 +1573,10 @@ impl PatternPanel {
                     }
                     return false;
                 };
-                // Shift-drag: rubber-band selection of steps that are on.
-                if *kind == MouseKind::Down && app.mods.shift {
+                let on_now = pat.tracks.get(track).and_then(|t| t.steps.get(step)).is_some_and(|s| s.on);
+                // Shift-drag: rubber-band selection of steps that are on
+                // (Shift on a step that is on selects and drags it, below).
+                if *kind == MouseKind::Down && app.mods.shift && !on_now {
                     if !app.mods.cmd {
                         self.selection.clear();
                     }
@@ -1551,7 +1595,6 @@ impl PatternPanel {
                     }
                     return true;
                 }
-                let on_now = pat.tracks.get(track).and_then(|t| t.steps.get(step)).is_some_and(|s| s.on);
                 let drag_lane = model.pattern_view[e].drag_lane;
                 // [re:f32484] multi tool (tool 3).
                 let ctx = StepCtx { e, cur, drag_lane, pat: &pat, lay: &lay };
@@ -1932,7 +1975,7 @@ impl PatternPanel {
                 if menu_mode != mods.alt {
                     self.graph_target = Some((track, lane, step));
                     self.graph_menu = Some(false);
-                    app.open_menu(path, GRAPH_MENU.iter().map(|s| s.to_string()).collect(), None);
+                    app.open_menu_at_pointer(path, GRAPH_MENU.iter().map(|s| s.to_string()).collect(), None);
                     return false;
                 }
                 *g = GraphDrag { anchor: step, erase: true, ..GraphDrag::default() };
@@ -2047,7 +2090,7 @@ impl PatternPanel {
             let rp = self.rows.clone()?;
             let r = app.ctrl(path.get(..rp.len() + 1)?)?.attr("trackRow")?.parse::<usize>().ok()?;
             let lay = self.layout(app, model)?;
-            let t = lay.first_track + r;
+            let t = lay.track(r);
             if !self.auto_open.remove(&(e, t)) {
                 self.auto_open.insert((e, t));
                 self.auto_lanes.entry((e, t)).or_insert_with(|| vec![0]);
@@ -2150,10 +2193,23 @@ impl PatternPanel {
     #[allow(clippy::too_many_arguments)]
     fn selection_drag(&mut self, app: &App, model: &Model, ctx: &StepCtx, kind: MouseKind, track: usize, step: usize, y: f32, on_now: bool, out: &mut Vec<Command>) -> Option<bool> {
         match kind {
-            MouseKind::Down if on_now && !app.mods.shift && self.selection.contains(&(track, step)) => {
-                let lane = ctx.drag_lane;
-                let base = self.selection.iter().map(|&(t, s)| ((t, s), ctx.pat.tracks.get(t).and_then(|tr| tr.steps.get(s)).and_then(|st| st.lanes.get(lane).copied()).unwrap_or(0.0))).collect();
-                self.sel_drag = Some(SelDrag { from: (track, step), to: (track, step), y, copy: app.mods.alt, base, moving: None });
+            // Shift on a step that is on selects it (Cmd toggles it, else
+            // it replaces an unselected selection) and drags the selection
+            // ([re:9a41d7] selection press).
+            MouseKind::Down if on_now && app.mods.shift => {
+                if app.mods.cmd {
+                    if !self.selection.remove(&(track, step)) {
+                        self.selection.insert((track, step));
+                    }
+                } else if !self.selection.contains(&(track, step)) {
+                    self.selection.clear();
+                    self.selection.insert((track, step));
+                }
+                self.start_sel_drag(app, ctx, track, step, y);
+                Some(true)
+            }
+            MouseKind::Down if on_now && self.selection.contains(&(track, step)) => {
+                self.start_sel_drag(app, ctx, track, step, y);
                 Some(true)
             }
             MouseKind::Drag => {
@@ -2167,7 +2223,16 @@ impl PatternPanel {
                     }
                 }
                 match d.moving {
-                    Some(true) => d.to = (track, step),
+                    Some(true) => {
+                        d.to = (track, step);
+                        let next = (d.to.0 as isize - d.from.0 as isize, d.to.1 as isize - d.from.1 as isize, d.copy);
+                        if next != d.shown {
+                            let mut d = self.sel_drag.take()?;
+                            self.show_move(model, &d.start, d.shown, next, out);
+                            d.shown = next;
+                            self.sel_drag = Some(d);
+                        }
+                    }
                     Some(false) => {
                         let dv = (y - d.y) * -0.005;
                         for &((t, s), v) in &d.base {
@@ -2179,52 +2244,65 @@ impl PatternPanel {
                 Some(true)
             }
             MouseKind::Up => {
-                let d = self.sel_drag.take()?;
-                if d.moving == Some(true) {
-                    self.move_selection(model, d.to.0 as isize - d.from.0 as isize, d.to.1 as isize - d.from.1 as isize, d.copy, out);
-                }
+                self.sel_drag.take()?;
                 Some(true)
             }
             _ => None,
         }
     }
 
-    /// Moves (or copies) the selected steps by (tracks, steps): steps that
-    /// would leave the pattern stay behind; the selection follows the
-    /// moved steps.
-    fn move_selection(&mut self, model: &Model, dt: isize, ds: isize, copy: bool, out: &mut Vec<Command>) {
-        if dt == 0 && ds == 0 {
-            return;
-        }
+    /// Starts a selection drag from a press on (track, step).
+    fn start_sel_drag(&mut self, app: &App, ctx: &StepCtx, track: usize, step: usize, y: f32) {
+        let lane = ctx.drag_lane;
+        let base = self.selection.iter().map(|&(t, s)| ((t, s), ctx.pat.tracks.get(t).and_then(|tr| tr.steps.get(s)).and_then(|st| st.lanes.get(lane).copied()).unwrap_or(0.0))).collect();
+        let start = (ctx.pat.clone(), self.selection.clone());
+        self.sel_drag = Some(SelDrag { from: (track, step), to: (track, step), y, copy: app.mods.alt, base, moving: None, start, shown: (0, 0, false) });
+    }
+
+    /// Shows a selection move live: the cells the previous move (`prev`)
+    /// touched go back to the pattern as the press found it, then the
+    /// selected steps are moved (or copied) by `next` = (tracks, steps,
+    /// copy). Steps that would leave the pattern stay behind; the selection
+    /// follows the moved steps ([re:9a41d7]).
+    fn show_move(&mut self, model: &Model, start: &(PatternData, std::collections::BTreeSet<(usize, usize)>), prev: (isize, isize, bool), next: (isize, isize, bool), out: &mut Vec<Command>) {
         let e = model.engine;
-        let cur = model.current_pattern(e);
-        let pat = model.pattern(e, cur);
+        let cur = model.current_pattern(e) as i32;
+        let (pat, sel) = start;
         let (tracks, steps) = (pat.tracks.len() as isize, pat.steps as isize);
         let locked = |t: usize| crate::padmenu::track_node(model, e, t).is_some_and(|n| n.locked());
-        let moves: Vec<((usize, usize), (usize, usize), dreist_engine::pattern::StepData)> = self
-            .selection
-            .iter()
-            .filter_map(|&(t, s)| {
-                let (t2, s2) = (t as isize + dt, s as isize + ds);
-                if !(0..tracks).contains(&t2) || !(0..steps).contains(&s2) || locked(t) || locked(t2 as usize) {
-                    return None;
+        let moves = |dt: isize, ds: isize| -> Vec<((usize, usize), (usize, usize), dreist_engine::pattern::StepData)> {
+            if dt == 0 && ds == 0 {
+                return Vec::new();
+            }
+            sel.iter()
+                .filter_map(|&(t, s)| {
+                    let (t2, s2) = (t as isize + dt, s as isize + ds);
+                    if !(0..tracks).contains(&t2) || !(0..steps).contains(&s2) || locked(t) || locked(t2 as usize) {
+                        return None;
+                    }
+                    Some(((t, s), (t2 as usize, s2 as usize), pat.tracks.get(t)?.steps.get(s)?.clone()))
+                })
+                .collect()
+        };
+        for (from, to, _) in moves(prev.0, prev.1) {
+            for (t, s) in [from, to] {
+                if let Some(d) = pat.tracks.get(t).and_then(|tr| tr.steps.get(s)) {
+                    write_step(out, e, cur, t, s, d);
                 }
-                Some(((t, s), (t2 as usize, s2 as usize), pat.tracks.get(t)?.steps.get(s)?.clone()))
-            })
-            .collect();
-        if moves.is_empty() {
-            return;
-        }
-        if !copy {
-            for (from, _, _) in &moves {
-                write_step(out, e, cur as i32, from.0, from.1, &dreist_engine::pattern::StepData::off());
             }
         }
-        for (from, to, d) in &moves {
-            write_step(out, e, cur as i32, to.0, to.1, d);
+        let now = moves(next.0, next.1);
+        if !next.2 {
+            for (from, _, _) in &now {
+                write_step(out, e, cur, from.0, from.1, &dreist_engine::pattern::StepData::off());
+            }
+        }
+        self.selection = sel.clone();
+        for (from, to, d) in &now {
+            write_step(out, e, cur, to.0, to.1, d);
             self.selection.remove(from);
         }
-        for (_, to, _) in moves {
+        for (_, to, _) in now {
             self.selection.insert(to);
         }
     }
@@ -2465,8 +2543,9 @@ impl PatternPanel {
         let lay = self.grid_layout(model, &pat, c);
         let mut cols = std::collections::BTreeSet::new();
         for row in 0..lay.tracks {
-            let tl = pat.tracks.get(lay.first_track + row).map(|t| t.length.max(1)).unwrap_or(pat.steps) as usize;
-            cols.extend([old, new].into_iter().flatten().map(|pos| pos as usize % tl.max(1)));
+            let tl = pat.tracks.get(lay.track(row)).map(|t| t.length.max(1)).unwrap_or(pat.steps) as usize;
+            // A stopped grid draws its column on the first step.
+            cols.extend([old, new].into_iter().map(|pos| pos.unwrap_or(0) as usize % tl.max(1)));
         }
         cols.into_iter().filter(|st| lay.step_range().contains(st)).map(|st| (lay.step_x(st), lay.step_w)).collect()
     }
@@ -2476,7 +2555,11 @@ impl PatternPanel {
         let e = model.engine;
         let pat = self.drawn_pattern(model);
         let lay = self.grid_layout(model, &pat, c);
-        let (w, h) = ((lay.step_range().end as f32 - lay.first_step as f32) * lay.step_w, c.rect.h as f32);
+        let w = (lay.step_range().end as f32 - lay.first_step as f32) * lay.step_w;
+        // The grid ends with its last row (or graph row); below it is
+        // empty, as below the track list.
+        let rows_end = (0..lay.tracks).map(|r| lay.row_y(r) + lay.row_h).chain(lay.graphs.iter().map(|g| g.y + g.h)).fold(0.0f32, f32::max);
+        let h = rows_end.min(c.rect.h as f32);
         let pink = Colour::rgba(255, 200, 200, 255);
         let fill = s.colour(BACK_STYLE, "colFill", pink);
         let alt = s.colour(BACK_STYLE, "colAltFill", pink);
@@ -2488,14 +2571,16 @@ impl PatternPanel {
         // Selected track row.
         let sel = model.pad[e];
         if sel >= lay.first_track && sel < lay.first_track + lay.tracks {
-            let y = lay.row_y(sel - lay.first_track);
+            let y = lay.row_y(lay.row_of(sel));
             p.fill_rect(RectF::new(0.0, y, w, lay.row_h), s.colour(BACK_STYLE, "colSelectedTrack", pink));
         }
-        // Playback position (per-track step when tracks wrap).
-        if let Some(pos) = model.steps[e] {
+        // Playback position (per-track step when tracks wrap); stopped,
+        // the column stays on the first step as in the original.
+        {
+            let pos = model.steps[e].unwrap_or(0);
             let col = s.colour(BACK_STYLE, "colPosition", pink);
             for row in 0..lay.tracks {
-                let tl = pat.tracks.get(lay.first_track + row).map(|t| t.length.max(1)).unwrap_or(pat.steps) as usize;
+                let tl = pat.tracks.get(lay.track(row)).map(|t| t.length.max(1)).unwrap_or(pat.steps) as usize;
                 let st = pos as usize % tl.max(1);
                 if lay.step_range().contains(&st) {
                     p.fill_rect(RectF::new(lay.step_x(st), lay.row_y(row), lay.step_w - 1.0, lay.row_h), col);
@@ -2507,7 +2592,7 @@ impl PatternPanel {
         let selected_col = s.colour(TRACK_STYLE, "colSelected", pink);
         let overlay = s.colour(TRACK_STYLE, "colOverlay", pink);
         for row in 0..lay.tracks {
-            let Some(t) = pat.tracks.get(lay.first_track + row) else { continue };
+            let Some(t) = pat.tracks.get(lay.track(row)) else { continue };
             for (st, step) in t.steps.iter().enumerate().take(lay.steps) {
                 if !step.on || !lay.step_range().contains(&st) {
                     continue;
@@ -2526,12 +2611,12 @@ impl PatternPanel {
                 };
                 let vel = step.lanes[lane::VELOCITY].clamp(0.0, 1.0);
                 let radius = if a.h * 0.5 < 2.0 { (a.h * 0.25).floor().max(0.0) } else { 2.0 };
-                let col = if self.selection.contains(&(lay.first_track + row, st)) { selected_col } else { step_col };
+                let col = if self.selection.contains(&(lay.track(row), st)) { selected_col } else { step_col };
                 p.fill_rounded(a, radius, [true; 4], col.with_alpha(vel * 0.85 + 0.15));
             }
             // Beyond the track length (while a marker is dragged: the
             // length the release would set).
-            let drag = self.marker_drag.filter(|(tr, _, all)| *all || *tr == lay.first_track + row);
+            let drag = self.marker_drag.filter(|(tr, _, all)| *all || *tr == lay.track(row));
             let len = drag.map(|(_, x, _)| Self::snapped_len(&lay, x)).unwrap_or(t.length as usize);
             if len < lay.steps {
                 let x = lay.step_x(len).max(0.0);
@@ -2551,8 +2636,8 @@ impl PatternPanel {
         // The rubber band.
         let sel = s.colour("PatternTrackMarkerStyle", "colAltFill", Colour::rgba(0, 200, 255, 255));
         if let Some(((t0, s0), (t1, s1))) = self.band {
-            let r0 = lay.row_y(t0.min(t1).saturating_sub(lay.first_track));
-            let r1 = lay.row_y(t0.max(t1).saturating_sub(lay.first_track)) + lay.row_h;
+            let r0 = lay.row_y(lay.row_of(t0.max(t1)));
+            let r1 = lay.row_y(lay.row_of(t0.min(t1))) + lay.row_h;
             let x0 = lay.step_x(s0.min(s1));
             let x1 = lay.step_x(s0.max(s1) + 1);
             p.fill_rect(RectF::new(x0, r0, x1 - x0, r1 - r0), sel.with_alpha(0.15));
@@ -2561,10 +2646,13 @@ impl PatternPanel {
         // Grid lines.
         let bar = s.colour(BACK_STYLE, "colGridBar", pink);
         let beat = s.colour(BACK_STYLE, "colGridBeat", pink);
+        // Every 4th track's top line in full `colGridBar` (the original
+        // counts its track rows in pad order).
         for row in 0..lay.tracks {
-            for y in [lay.row_y(row), lay.row_y(row) + lay.row_h] {
+            for (i, y) in [lay.row_y(row), lay.row_y(row) + lay.row_h].into_iter().enumerate() {
                 let y = y.round() - 0.5;
-                p.line(0.0, y, w, y, bar.with_alpha(bar.f_alpha() * 0.35), 1.0);
+                let group = i == 0 && (lay.track(row) + 1).is_multiple_of(4);
+                p.line(0.0, y, w, y, if group { bar } else { bar.with_alpha(bar.f_alpha() * 0.35) }, 1.0);
             }
         }
         // MultiTrack graph rows.
@@ -2579,6 +2667,7 @@ impl PatternPanel {
         // Pattern power off.
         if !model.pattern_power(e) {
             let col = s.colour(BACK_STYLE, "colPowerOverlay", Colour::BLACK);
+            let h = c.rect.h as f32;
             p.fill_rect(RectF::new(0.0, 0.0, c.rect.w as f32, h), col.with_alpha(0.3));
             let font = s.font(BACK_STYLE);
             let text = s.colour(BACK_STYLE, "colText", Colour::BLACK);
@@ -2787,7 +2876,7 @@ impl StepCtx<'_> {
     /// (lane 4: the upper half of the row is 1, else 0) for steps a..=b.
     fn set_velocity_no_fade(&self, out: &mut Vec<Command>, track: usize, y: f32, b: &mut Brush, a: usize, z: usize, v: f32) -> f32 {
         let v = if self.drag_lane == 4 {
-            let top = self.lay.track_y.get(track.saturating_sub(self.lay.first_track)).copied().unwrap_or(0.0);
+            let top = self.lay.track_y.get(self.lay.row_of(track)).copied().unwrap_or(0.0);
             if y - top < self.lay.row_h / 2.0 { 1.0 } else { 0.0 }
         } else {
             v + (y - b.last_y) * -0.005
@@ -2809,7 +2898,7 @@ impl StepCtx<'_> {
         if !fade || hi == lo {
             return self.set_velocity_no_fade(out, track, y, b, lo, hi, v);
         }
-        let top = self.lay.track_y.get(track.saturating_sub(self.lay.first_track)).copied().unwrap_or(0.0);
+        let top = self.lay.track_y.get(self.lay.row_of(track)).copied().unwrap_or(0.0);
         let (sx, rh) = (self.lay.step_x(step), self.lay.row_h);
         let span = (hi - lo) as f32;
         let six = (rh * 6.0).round().max(1.0);
@@ -3037,9 +3126,9 @@ fn filter_type_text(algorithm: Option<f32>, f: f32) -> String {
         k => names.get(k as usize).map(|s| s.to_string()).unwrap_or_default(),
     };
     match algorithm.map(|a| (a * 3.0).round() as i32) {
-        None | Some(1) => pick(&crate::popups::SVF_MODES, 10.0),
-        Some(0) => pick(&dreist_dsp::sh101::SH101_MODES, 22.0),
-        Some(2) => pick(&dreist_dsp::ms20::MS20_MODES, 4.0),
+        None | Some(1) => pick(&crate::popups::SVF_TYPE_NAMES, 10.0),
+        Some(0) => pick(&crate::popups::SH101_TYPE_NAMES, 22.0),
+        Some(2) => pick(&crate::popups::MS20_TYPE_NAMES, 4.0),
         _ => match (f * 3.0) as i32 {
             0 => "As layer setup".into(),
             1 => "Positive".into(),

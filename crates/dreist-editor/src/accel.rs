@@ -118,7 +118,13 @@ pub const TABLE: &[Accel] = &[
     a(0x31, "9", N, "Mapping", Action::Editor(0x14c)),
     a(0x34, "1", AK, "Reset UI size to default", Action::Editor(0x152)),
     a(0x35, "2", AK, "Reset UI scale to 100%", Action::Editor(0x153)),
+    a(NEW_PRESET_ID, "n", C, "New Preset", Action::Editor(NEW_PRESET)),
 ];
+
+/// New Preset (the port's own; the original resets from the Tools menu):
+/// its entry id and editor message.
+pub const NEW_PRESET_ID: u32 = 0x40;
+pub const NEW_PRESET: u32 = 0x1000;
 
 /// Menu items without a key (File menu): id, title, editor
 /// message (functions 4–8, 11, 12, 15–20).
@@ -153,6 +159,8 @@ pub const MENUS: &[(&str, &[Menu])] = &[
     (
         "File",
         &[
+            I(NEW_PRESET_ID),
+            Sep,
             I(0x01),
             I(0x02),
             I(0x03),

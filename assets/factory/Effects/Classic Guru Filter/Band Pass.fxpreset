@@ -1,5 +1,5 @@
 <root>
     <Effect name="Effect" version="2" EffectType="Classic Guru Filter" Mix="1" Parameter0="0.5" Parameter1="0.4950000047683716" Parameter2="0.1549999713897705">
-        <VFixedString_260 name="PresetName" string="C:\Users\lawrence_fx\Documents\FXpansion\Geist2\Effects\Classic Guru Filter\band Pass.fxpreset" />
+        <VFixedString_260 name="PresetName" string="Band Pass" />
     </Effect>
 </root>

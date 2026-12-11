@@ -1,5 +1,5 @@
 <root>
     <Effect name="Effect" version="2" EffectType="Delay" Mix="0.4600000083446503" Parameter1="1" Parameter2="0.7100000381469727" Parameter3="1">
-        <VFixedString_260 name="PresetName" string="C:\Users\lawrence_fx\Documents\FXpansion\Geist2\Effects\Delay\Stereo Insect.fxpreset" />
+        <VFixedString_260 name="PresetName" string="Stereo Insect" />
     </Effect>
 </root>

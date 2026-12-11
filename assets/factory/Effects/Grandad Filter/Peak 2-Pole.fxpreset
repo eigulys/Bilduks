@@ -1,5 +1,5 @@
 <root>
     <Effect name="Effect" version="2" EffectType="Grandad Filter" Mix="1" Parameter0="0.6010389924049377" Parameter1="0.2857142984867096" Parameter2="0.4449999630451202" Parameter3="0.2499999850988388" Parameter4="0.5099599957466126" Parameter5="1">
-        <VFixedString_260 name="PresetName" string="C:\Users\lawrence_fx\Documents\FXpansion\Geist2\Effects\Grandad Filter\Peak 2-Pole.fxpreset" />
+        <VFixedString_260 name="PresetName" string="Peak 2-Pole" />
     </Effect>
 </root>

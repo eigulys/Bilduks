@@ -36,6 +36,8 @@ const TIMELINE_H: f32 = 20.0;
 /// Editor tab page id of the song panel.
 const SONG_TAB: usize = 2;
 const PART_STYLE: &str = "SongPartStyle";
+/// Pixels per quarter note until the view is zoomed.
+pub(crate) const DEFAULT_ZOOM: f32 = 16.0;
 
 /// [re:207106] (left-button operation per tool [re:588ddb]).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -57,6 +59,8 @@ struct Op {
     /// Song and selection when the operation started.
     snapshot: Song,
     saved: BTreeSet<(usize, i64)>,
+    /// The pressed part (track, start): the anchor of the part buttons.
+    part: Option<(usize, i64)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -113,6 +117,9 @@ pub struct SongPanel {
     /// Timeline drag: operation 13 loop start, 14 loop end, 15 move loop,
     /// 16 marker; with the grab QN and the loop at the start.
     timeline: Option<(u8, f64, f64, f64)>,
+    /// Marker position last sent as the current time during a timeline
+    /// press while the song plays: mouse up jumps there once if it moved.
+    jumped: Option<f64>,
     body_w: std::cell::Cell<f32>,
     /// Song recording ([re:463c61]: one part per track being
     /// recorded, with whether the song played when it started) and the
@@ -176,6 +183,64 @@ fn in_clip(p: &Painter, r: RectF) -> bool {
     let (cx, cy, cw, ch) = p.clip;
     let (x0, y0, x1, y1) = (r.x + p.tx, r.y + p.ty, r.x + r.w + p.tx, r.y + r.h + p.ty);
     x1 > cx as f32 && x0 < (cx + cw) as f32 && y1 > cy as f32 && y0 < (cy + ch) as f32
+}
+
+/// One pattern section of a song part ([re:397b00],
+/// `DrawPartPatternSection`): a strip of `bar` px (the style's corner
+/// rounding) along the bottom in `border` with a four-line grip in `grip`,
+/// rounded at the part's ends and ramped where a pattern starts or ends
+/// inside it; a solid line at the part's ends and a dashed one between
+/// pattern repeats. `at` is (x0, x1, lane top, lane height), `ends` is
+/// (part start, part end, pattern start, pattern end).
+fn draw_part_section(p: &mut Painter, at: (f32, f32, f32, f32), ends: (bool, bool, bool, bool), bar: f32, border: Colour, grip: Colour) {
+    let (x0, x1, top, h) = at;
+    let (part_start, part_end, pat_start, pat_end) = ends;
+    let bottom = top + h;
+    let bar_y = bottom - bar;
+    let bx0 = x0 + if pat_start { bar } else { 1.0 };
+    let bx1 = x1 - if pat_end { bar } else { 0.0 };
+    if bx1 > bx0 {
+        p.fill_rect(RectF::new(bx0, bar_y, bx1 - bx0, bar), border);
+        if bx1 - bx0 > 7.0 {
+            let c = ((bx0 + bx1 - 7.0) / 2.0).floor();
+            for k in 0..4 {
+                let gx = c + 2.0 * k as f32 + 0.5;
+                p.line(gx, bar_y + 2.0, gx, bottom - 2.0, grip, 1.0);
+            }
+        }
+    }
+    // The strip's ends: a quarter circle at the part's ends, a ramp where a
+    // pattern starts or ends inside the part.
+    let corner = |p: &mut Painter, x: f32, left: bool, round: bool| {
+        if round {
+            let clip = p.push_clip((p.tx + if left { x } else { x - bar }) as i32, (p.ty + bar_y) as i32, bar as i32, bar as i32);
+            p.fill_ellipse(RectF::new(if left { x } else { x - 2.0 * bar }, bottom - 2.0 * bar, 2.0 * bar, 2.0 * bar), border);
+            p.pop_clip(clip);
+        } else {
+            let inner = if left { x + bar } else { x - bar };
+            p.fill_polygon(&[(x, bar_y), (inner, bar_y), (inner, bottom)], border);
+        }
+    };
+    if pat_start {
+        corner(p, x0, true, part_start);
+    }
+    if pat_end {
+        corner(p, x1, false, part_end);
+    }
+    // Section edges.
+    if part_start {
+        p.fill_rect(RectF::new(x0, top, 1.0, h - if pat_start { bar } else { 0.0 }), border);
+    }
+    let end_h = h - if pat_end { bar } else { 0.0 };
+    if part_end {
+        p.fill_rect(RectF::new(x1 - 1.0, top, 1.0, end_h), border);
+    } else {
+        let mut yy = top;
+        while yy < top + end_h {
+            p.fill_rect(RectF::new(x1 - 1.0, yy, 1.0, 2.0f32.min(top + end_h - yy)), border);
+            yy += 4.0;
+        }
+    }
 }
 
 fn row_h(c: &Ctrl) -> f32 {
@@ -242,7 +307,7 @@ impl SongPanel {
         Ok(SongPanel {
             page: page.to_vec(),
             named: Default::default(),
-            zoom: 16.0,
+            zoom: DEFAULT_ZOOM,
             insert_pattern: 0,
             erase: false,
             anchor: None,
@@ -257,6 +322,7 @@ impl SongPanel {
             menu: None,
             marker: 0.0,
             timeline: None,
+            jumped: None,
             body_w: std::cell::Cell::new(800.0),
             rec_state: 0,
             recording: Default::default(),
@@ -290,6 +356,7 @@ impl SongPanel {
         let sel = op.saved.clone();
         let snapq = self.snap_qn();
         let picked = selected_parts(&op.snapshot, &sel);
+        let mut anchor = op.part;
         match op.kind {
             OpKind::Band(keep) => {
                 let r = RectF::new(op.x0.min(x), op.y0.min(y), (x - op.x0).abs(), (y - op.y0).abs());
@@ -320,6 +387,10 @@ impl SongPanel {
                 for (t, p) in &picked {
                     let np = SongPart { start: quantize_round(p.start + d), ..p.clone() };
                     new_sel.insert((*t, key(np.start)));
+                    // The part buttons follow the pressed part.
+                    if op.part == Some((*t, key(p.start))) {
+                        anchor = Some((*t, key(np.start)));
+                    }
                     song.add_part(*t, np);
                 }
                 self.selected = new_sel;
@@ -335,6 +406,10 @@ impl SongPanel {
                     let np = SongPart { start: quantize_round(p.start + d), length: p.length - d, phase: phase_mod(p.phase + d, cycle), ..p.clone() };
                     song.tracks[*t].retain(|q| key(q.start) != key(p.start));
                     new_sel.insert((*t, key(np.start)));
+                    // The part buttons follow the pressed part.
+                    if op.part == Some((*t, key(p.start))) {
+                        anchor = Some((*t, key(np.start)));
+                    }
                     song.add_part(*t, np);
                 }
                 self.selected = new_sel;
@@ -358,6 +433,7 @@ impl SongPanel {
                 }
             }
         }
+        self.anchor = anchor;
         self.working = Some(song);
     }
 
@@ -437,7 +513,9 @@ impl SongPanel {
             let (px, py) = app.origin(&self.page);
             Some((bx - px, by - py, row_h(c)))
         });
-        let song = song_of(model);
+        // While parts are moved or resized: the song being edited.
+        let committed = song_of(model);
+        let song = self.working.as_ref().unwrap_or(&committed);
         let part = self.anchor.and_then(|(t, k)| song.tracks.get(t).and_then(|ps| ps.iter().find(|p| key(p.start) == k)).map(|p| (t, p.clone())));
         let Some(page) = app.ctrl_mut(&self.page) else { return };
         let widths: Vec<i32> = ["PartPrevPatternButton", "PartNextPatternButton", "PartSelectPatternButton"].iter().map(|n| page.find(n).map(|c| c.rect.w).unwrap_or(10)).collect();
@@ -572,8 +650,21 @@ impl SongPanel {
         }
         if let Some(hp) = page.find_mut("TrackHeaderPanel") {
             for h in &mut hp.children {
-                let sel = h.attr("songTrack").and_then(|v| v.parse::<usize>().ok()) == Some(model.engine);
-                h.style = if sel { "SongTrackPanelSelectedStyle" } else { "SongTrackPanelStyle0" }.into();
+                let track = h.attr("songTrack").and_then(|v| v.parse::<usize>().ok());
+                let sel = track == Some(model.engine);
+                h.style = if sel {
+                    "SongTrackPanelSelectedStyle"
+                } else if track.unwrap_or(0) % 2 == 0 {
+                    "SongTrackPanelStyle0"
+                } else {
+                    "SongTrackPanelStyle1"
+                }
+                .into();
+                // [re:2d2c90]: the header shows the engine's name ("Engine
+                // n" without one).
+                if let (Some(t), Some(l)) = (track, h.find_mut("TrackNumberLabel")) {
+                    l.text = model.engine_name(t);
+                }
             }
         }
     }
@@ -665,6 +756,8 @@ impl SongPanel {
                                 }
                                 _ => {
                                     self.marker = snap(qn);
+                                    // While playing only the marker follows the drag:
+                                    // mouse up jumps once, no resync per step.
                                     if song_of(model).active && !model.playing {
                                         out.push(msg(id::SET_CURRENT_TIME, &[], &[self.marker as f32]));
                                     }
@@ -674,6 +767,11 @@ impl SongPanel {
                         }
                         MouseKind::Up => {
                             self.timeline = None;
+                            if let Some(sent) = self.jumped.take() {
+                                if op == 16 && self.marker != sent && song_of(model).active && model.playing {
+                                    out.push(msg(id::SET_CURRENT_TIME, &[], &[self.marker as f32]));
+                                }
+                            }
                             return true;
                         }
                         _ => {}
@@ -693,10 +791,13 @@ impl SongPanel {
                         }
                     } else {
                         self.marker = quantize_round((qn / self.snap_qn()).round() * self.snap_qn()).max(0.0);
-                        // Current time reset [re:a4e021]: with the song on and the
-                        // transport stopped, 0x1c `e_setCurrentTime`.
-                        if song.active && !model.playing {
+                        // Current time reset [re:a4e021]: with the song on,
+                        // 0x1c `e_setCurrentTime`. The original does it only with
+                        // the transport stopped; Dreist also jumps a playing song
+                        // there on purpose (the engine resyncs at the next block).
+                        if song.active {
                             out.push(msg(id::SET_CURRENT_TIME, &[], &[self.marker as f32]));
+                            self.jumped = model.playing.then_some(self.marker);
                         }
                         16
                     };
@@ -735,7 +836,7 @@ impl SongPanel {
                         model.engine = track;
                         let mods = app.mods;
                         let start_op = |me: &mut Self, kind: OpKind| {
-                            me.op = Some(Op { kind, qn0: qn, x0: *x, y0: *y, snapshot: song.clone(), saved: me.selected.clone() });
+                            me.op = Some(Op { kind, qn0: qn, x0: *x, y0: *y, snapshot: song.clone(), saved: me.selected.clone(), part: me.anchor });
                         };
                         // Shift / cmd: rubber band (op 3 / op 2).
                         if mods.shift || mods.cmd {
@@ -1111,11 +1212,19 @@ impl SongPanel {
         moved
     }
 
+    /// Parts being recorded show only while the recorder is armed or
+    /// records ([re:b2bd82]: the track body draws its open part only behind
+    /// the flag the tick sets to "record state not idle"); patterns started
+    /// otherwise (scenes, pads) are only tracked for retro record.
+    fn recording_shown(&self) -> bool {
+        self.rec_state != 0 && self.recording.iter().any(Option::is_some)
+    }
+
     /// Body-local x of the playback position line, or `None` when parts
     /// are being recorded (they grow with the position: the whole body
     /// changes).
     pub fn playhead_x(&self, pos: f64) -> Option<f32> {
-        if self.recording.iter().any(Option::is_some) {
+        if self.recording_shown() {
             return None;
         }
         Some((pos as f32 * self.zoom - self.scroll * self.zoom).round() + 0.5)
@@ -1134,10 +1243,19 @@ impl SongPanel {
         let off = self.scroll * self.zoom;
         // Track rows.
         for e in 0..ENGINES {
-            let st = if e == model.engine { "SongTrackPanelSelectedStyle" } else { "SongBodyPanelStyle" };
+            // [re:2d2c90]: the lanes take the track styles as the headers do
+            // (light, the selected track's a shade darker); the body panel
+            // over them is transparent and draws the row lines.
+            let st = if e == model.engine {
+                "SongTrackPanelSelectedStyle"
+            } else if e % 2 == 0 {
+                "SongTrackPanelStyle0"
+            } else {
+                "SongTrackPanelStyle1"
+            };
             let y = TIMELINE_H + e as f32 * rh;
             p.fill_rect(RectF::new(0.0, y, w, rh), s.colour(st, "colFill", Colour::WHITE));
-            let b = s.colour(st, "colBorder", Colour::BLACK);
+            let b = s.colour("SongBodyPanelStyle", "colBorder", Colour::BLACK);
             p.line(0.0, y + rh - 0.5, w, y + rh - 0.5, b, 1.0);
         }
         // Timeline + grid.
@@ -1174,6 +1292,7 @@ impl SongPanel {
         let pfont = s.font(PART_STYLE);
         let radius = s.float(PART_STYLE, "realCornerRounding", 7.0).floor().min(rh / 2.0);
         let sel_col = s.colour(PART_STYLE, "colSelected", pink);
+        let grip = s.colour(PART_STYLE, "colAltBorder", Colour::WHITE);
         for (e, parts) in song.tracks.iter().enumerate() {
             let y = TIMELINE_H + e as f32 * rh;
             for part in parts {
@@ -1183,7 +1302,8 @@ impl SongPanel {
                 if x1 < 0.0 || x0 > w {
                     continue;
                 }
-                let rect = RectF::new(x0.round() - 1.0, y + 1.0, (x1 - x0).round() + 1.0, rh - 2.0);
+                let (px0, px1) = (x0.round(), x1.round());
+                let rect = RectF::new(px0 - 1.0, y + 1.0, px1 - px0 + 1.0, rh - 2.0);
                 // Partial frames (the playhead) clip most parts away.
                 if !in_clip(p, RectF::new(rect.x - 1.0, y, rect.w + 2.0, rh)) {
                     continue;
@@ -1191,20 +1311,37 @@ impl SongPanel {
                 let selected = self.selected.contains(&(e, key(part.start)));
                 let base = if selected { sel_col } else { fill };
                 let col = if part.mute { base.with_alpha(base.f_alpha() * 0.5) } else { base };
-                p.fill_rounded(rect, radius, [true; 4], col);
-                p.stroke_rounded(rect.inset(0.5), radius, [true; 4], border, 1.0);
-                // Pattern repeat dividers.
-                let plen = cycle_qn(model, e, part.pattern) as f32;
-                if plen > 0.0 {
-                    // Pattern starts after the phase offset.
-                    let mut t = start as f32 + (plen - (part.phase as f32).rem_euclid(plen)) % plen;
-                    if t <= start as f32 + 1e-3 {
+                let plen = cycle_qn(model, e, part.pattern);
+                // [re:396d50]: parts narrower than 17 px or whose pattern
+                // spans 16 px or less (`IsPartTooNarrowForPhaseChange`
+                // 0x503f0) draw as a box; the others as pattern sections,
+                // each with the dark bottom strip and its grip.
+                let narrow = px1 - px0 < 17.0 || plen <= 0.0 || self.zoom * (plen.floor() as f32) <= 16.0 || part.pattern == STOP_PART;
+                if narrow {
+                    p.fill_rounded(rect, radius, [true; 4], col);
+                    p.stroke_rounded(rect.inset(0.5), radius, [true; 4], border, 1.0);
+                } else {
+                    let lane = RectF::new(px0, y, px1 - px0, rh);
+                    p.fill_rect(lane, col);
+                    p.fill_rect(RectF::new(px0, y, px1 - px0, 1.0), border);
+                    let (start_qn, end_qn) = (start, start + part.length);
+                    let phase = part.phase;
+                    let first = if phase > 0.0 && plen - phase > 0.0 { plen - phase } else { 0.0 };
+                    let mut sections = Vec::new();
+                    if first > 0.0 {
+                        sections.push((start_qn, (start_qn + first).min(end_qn), false, start_qn + first <= end_qn));
+                    }
+                    let mut t = start_qn + first;
+                    while t < end_qn - 1e-9 {
+                        sections.push((t, (t + plen).min(end_qn), true, t + plen <= end_qn));
                         t += plen;
                     }
-                    while t < (start + part.length) as f32 - 1e-3 {
-                        let dx = (t * self.zoom - off).round() + 0.5;
-                        p.line(dx, y + 4.0, dx, y + rh - 4.0, border.with_alpha(0.4), 1.0);
-                        t += plen;
+                    let x_of = |t: f64| (t as f32 * self.zoom - off).round();
+                    for (a, b, starts_pattern, ends_pattern) in sections {
+                        let (sx0, sx1) = (x_of(a), x_of(b));
+                        let part_start = (a - start_qn).abs() < 1e-9;
+                        let part_end = b >= end_qn - 1e-9;
+                        draw_part_section(p, (sx0, sx1, y, rh), (part_start, part_end, starts_pattern, ends_pattern), radius, border, grip);
                     }
                 }
                 let name = if part.pattern == STOP_PART {
@@ -1218,16 +1355,13 @@ impl SongPanel {
                 }
             }
         }
-        // Parts being recorded (colRecording) and retro parts (colRetro).
+        // Parts being recorded (colRecording), while the recorder is armed
+        // or records. The retro buffer is never drawn ([re:b2bd82]: its
+        // draw flag is never set); it only waits for a Grab.
         let rec_col = s.colour(PART_STYLE, "colRecording", pink);
-        let retro_col = s.colour(PART_STYLE, "colRetro", pink);
         let grow = |p: &SongPart| model.song_pos.filter(|pos| *pos > p.start).map(|pos| pos - p.start).unwrap_or(p.length);
-        let extra = self
-            .recording
-            .iter()
-            .enumerate()
-            .filter_map(|(t, x)| x.as_ref().map(|(p, _)| (t, p.start, grow(p), rec_col)))
-            .chain(self.retro.iter().enumerate().flat_map(|(t, ps)| ps.iter().map(move |(p, _)| (t, p.start, p.length, retro_col))));
+        let shown = self.rec_state != 0;
+        let extra = self.recording.iter().enumerate().filter(|_| shown).filter_map(|(t, x)| x.as_ref().map(|(p, _)| (t, p.start, grow(p), rec_col)));
         for (t, start, length, col) in extra {
             let y = TIMELINE_H + t as f32 * rh;
             let x0 = start as f32 * self.zoom - off;

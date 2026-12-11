@@ -3,7 +3,9 @@
 //!
 //! [re:7ed671] lays out 8
 //! [re:4fd51c]s (`EngineSelector.skin`) with 1 px spacing.
-//! [re:873bf1] labels each with its number; selecting one
+//! [re:873bf1] labels each with its number; the engine refreshes
+//! replace it with the engine's name unless that is the default "Engine N",
+//! cut at the end without "..." to fit ([`engine_label`]). Selecting one
 //! [re:a570ec] turns on `StateIndicator` and `EngineSelectionButton` of the
 //! chosen one and posts `e_selectEngine` (0x41). Mute/Solo/PatternPower post
 //! 0x8c/0x8d/0xa8 for that engine ([re:c7d50e]).
@@ -170,6 +172,39 @@ fn master_gain(model: &Model) -> f32 {
     model.doc.children.iter().find(|c| c.class == "MasterChannel").and_then(|n| n.f32("Gain")).unwrap_or(dreist_formats::params::UNITY_GAIN)
 }
 
+/// The engine button's label: the engine's name, or its number while the
+/// name is missing or the default "Engine N" (the original compares the
+/// whole name, so any other name, even an empty one, shows as it is).
+pub(crate) fn engine_label(model: &Model, e: usize) -> String {
+    match model.engine_node(e).and_then(|n| n.attr("Name")) {
+        Some(n) if n != format!("Engine {}", e + 1) => n.to_string(),
+        _ => (e + 1).to_string(),
+    }
+}
+
+/// Drops characters from the end of `s` while it is wider than `width` and
+/// at least 2 characters long: the original's "end" shortening, which adds
+/// no "..." ("Whistle" fits the engine button as "Whistl").
+pub(crate) fn cut_to_width(s: &str, width: f32, measure: &mut dyn FnMut(&str) -> f32) -> String {
+    let mut t: Vec<char> = s.chars().collect();
+    while t.len() >= 2 && measure(&t.iter().collect::<String>()) > width {
+        t.pop();
+    }
+    t.into_iter().collect()
+}
+
+/// Every engine button's label, cut to its label's text width.
+fn engine_labels(app: &mut App, base: &[usize], model: &Model) -> Vec<String> {
+    let Some(label) = app.ctrl(base).and_then(|c| c.children.first()).and_then(|s| s.find("NameLabel")).cloned() else { return Vec::new() };
+    let styles = &app.skin.styles;
+    let style = if styles.styles.contains_key(&label.style) { label.style.as_str() } else { "ApplicationStyle" };
+    let font = styles.font(style);
+    let offset = styles.raw(style, "realTextOffset").and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(0.0);
+    let width = (label.rect.w as f32 - offset).max(0.0);
+    let fonts = &mut app.fonts;
+    (0..ENGINES).map(|e| cut_to_width(&engine_label(model, e), width, &mut |t| fonts.measure(&font, t).0)).collect()
+}
+
 /// Find the engine selector index and child name for a click path.
 pub(crate) fn selector_hit(app: &App, base: &[usize], path: &[usize]) -> Option<(usize, String)> {
     if path.len() < base.len() + 2 || !path.starts_with(base) {
@@ -228,6 +263,7 @@ impl Header {
 
     pub fn sync(&self, app: &mut App, model: &Model, learn: bool) {
         if let Some(base) = &self.selectors {
+            let labels = engine_labels(app, base, model);
             if let Some(c) = app.ctrl_mut(base) {
                 for (e, s) in c.children.iter_mut().enumerate() {
                     let sel = e == model.engine;
@@ -241,6 +277,11 @@ impl Header {
                             "MuteButton" => k.on = m,
                             "SoloButton" => k.on = so,
                             "PatternPower" => k.on = power,
+                            "NameLabel" => {
+                                if let Some(t) = labels.get(e) {
+                                    k.text.clone_from(t);
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -374,6 +415,8 @@ impl Header {
                 if crate::options::Options::load().bool("DoubleClickResets", true) {
                     if let Some(c) = app.ctrl_mut(path) {
                         c.value = dreist_formats::params::UNITY_GAIN;
+                        let r = app.abs_rect(path);
+                        app.invalidate_rect(r);
                     }
                     out.push(msg(id::SET_MASTER_CHANNEL_GAIN, &[], &[dreist_formats::params::UNITY_GAIN]));
                 } else {
@@ -459,8 +502,12 @@ impl Header {
                 // The engine's 0x1d4 / 0x1d5 answers: play and record off.
                 model.playing = false;
                 for n in ["PlayButton", "RecButton"] {
-                    if let Some(c) = app.root.path_of(n).and_then(|p| app.ctrl_mut(&p)) {
-                        c.on = false;
+                    if let Some(p) = app.root.path_of(n) {
+                        if let Some(c) = app.ctrl_mut(&p).filter(|c| c.on) {
+                            c.on = false;
+                            let r = app.abs_rect(&p);
+                            app.invalidate_rect(r);
+                        }
                     }
                 }
                 true

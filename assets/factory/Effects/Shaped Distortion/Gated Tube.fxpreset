@@ -1,5 +1,5 @@
 <root>
     <Effect name="Effect" version="2" EffectType="Shaped Distortion" Mix="0.7049999237060547" Mix_Slot1="-0.04500001668930054" Parameter0="0.21875" Parameter1="0.4150000214576721" Parameter2="1" Parameter4="0.4426511824131012" Parameter5="1">
-        <VFixedString_260 name="PresetName" string="C:\Users\lawrence_fx\Documents\FXpansion\Geist2\Effects\Shaped Distortion\Gated Tube.fxpreset" />
+        <VFixedString_260 name="PresetName" string="Gated Tube" />
     </Effect>
 </root>

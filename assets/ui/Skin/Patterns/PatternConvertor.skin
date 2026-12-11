@@ -4,7 +4,7 @@
         <CtrlLabeller name="CtrlPanel" rect="0, 0, 300, 160" ARLeft="FNear 0.0000" ARRight="FNear 0.0000" ARTop="FNear 0.0000" ARBottom="FNear 0.0000" enumTextPosition="Left" style="DialogPanelRightLabelStyle">
             <CtrlValueStepper name="NumStepsBox" rect="150, 15, 100, 20" ARLeft="FNear 150.0000" displayName="Number of steps" id="100001" style="DefaultPopupButtonStyle" />
             <CtrlPopupButton name="RezCombo" rect="150, 50, 100, 20" ARLeft="FNear 150.0000" displayName="Grid Type" id="100004" style="DefaultPopupButtonStyle" />
-            <CtrlButton name="ApplyToAll" rect="150, 85, 20, 20" ARLeft="FNear 150.0000" displayName="Apply to all patterns" id="100008" style="DefaultCheckboxButtonStyle" />
+            <CtrlButton name="ApplyToAll" rect="150, 85, 20, 20" ARLeft="FNear 150.0000" displayName="Apply to all patterns" id="100008" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
         </CtrlLabeller>
         <CtrlButton name="CancelButton" rect="160, 130, 60, 20" ARTop="FFar 30.0000" ARBottom="FFar 20.0000" id="100007" style="DefaultButtonStyle" text="Cancel" />
         <CtrlButton name="ApplyButton" rect="230, 130, 60, 20" ARLeft="FFar 70.0000" ARRight="FFar 60.0000" ARTop="FFar 30.0000" ARBottom="FFar 20.0000" id="100006" style="DefaultButtonStyle" text="Apply" />

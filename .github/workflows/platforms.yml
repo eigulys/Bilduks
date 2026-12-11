@@ -1,0 +1,95 @@
+name: Platforms
+
+# Every system a release publishes: the release build (the same scripts as
+# release.yml), the UI regression suite, and a smoke test of the built
+# bundles (commons tools/smoke.sh: the CLAP and VST3 load and activate, the
+# standalone app starts, opens its window and runs its audio, and quits
+# cleanly; the Audio Unit passes auval on macOS). Runs on the release pull
+# request (into main) once it is ready for review, and by hand.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request cancels the older run.
+concurrency:
+  group: platforms-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # Windows that tests and the app open stay in the background (commons vendor/baseview).
+  DREIST_BACKGROUND_GUI: "1"
+
+jobs:
+  platform:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            name: macOS-AppleSilicon
+            arch: arm64
+          - os: macos-15-intel
+            name: macOS-Intel
+            arch: x86_64
+          - os: windows-latest
+            name: Windows
+          - os: ubuntu-24.04
+            name: Linux
+    name: platform (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: System packages (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          # The runners' mirror first, then the main Ubuntu archive: either one is sometimes down.
+          install() { sudo apt-get -o Acquire::Retries=3 update && sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev libjack-jackd2-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-icccm4-dev libxcb-dri2-0-dev libxcursor-dev libgl1-mesa-dev xvfb; }
+          if ! install; then
+            sudo sed -i -e 's|mirror+file:/etc/apt/apt-mirrors.txt|http://archive.ubuntu.com/ubuntu/|g' \
+              -e 's|http://azure.archive.ubuntu.com/ubuntu|http://archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources
+            install
+          fi
+      - name: UI regression suite
+        env:
+          DREIST_UICHECK_OUT: ${{ github.workspace }}/ui-failures
+        run: |
+          mkdir -p "$DREIST_UICHECK_OUT"
+          cargo test --locked -p dreist-editor --lib ui_regress -- --ignored
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        run: scripts/build.sh --arch ${{ matrix.arch }}
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        run: scripts/build-windows.sh
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: scripts/build-linux.sh
+      - name: Smoke test
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}commons/tools/smoke.sh Dreist
+      - name: Audio Unit (auval)
+        if: runner.os == 'macOS'
+        run: |
+          sh target/bundled/install.sh
+          auval -v aumu Drst Drst
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: ui-failures-${{ matrix.name }}
+          path: ui-failures
+          retention-days: 7
+          if-no-files-found: ignore

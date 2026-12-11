@@ -1,5 +1,5 @@
 <root>
     <Effect name="Effect" version="2" EffectType="Bloom" Mix="0.3999999761581421" Parameter0="0.5" Parameter2="0.8699999451637268" Parameter6="1">
-        <VFixedString_260 name="PresetName" string="C:\Users\lawrence_fx\Documents\FXpansion\Geist2\Effects\Bloom\Pitch Flux.fxpreset" />
+        <VFixedString_260 name="PresetName" string="Pitch Flux" />
     </Effect>
 </root>

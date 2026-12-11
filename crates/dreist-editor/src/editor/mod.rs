@@ -11,3 +11,4 @@ pub(crate) mod learning;
 pub(crate) mod requests;
 pub(crate) mod shortcuts;
 pub(crate) mod tools_menu;
+pub(crate) mod undo_popup;

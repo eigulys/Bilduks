@@ -6,6 +6,7 @@
     <VColour name="EditorAltBrightest" colour="#FFB266" />
     <VColour name="PanelGradientStart" colour="#E6E0DA" />
     <VColour name="PanelGradientEnd" colour="#CCC0B6" />
+    <VColour name="WaveEnvelopeFill" colour="WaveEnvelope" modifier="alpha=0.35" />
     <VColour name="PanelDarkestAlpha075" colour="PanelDarkest" modifier="alpha=0.75" />
     <VColour name="PanelDarkAlpha07" colour="PanelDark" modifier="alpha=0.7" />
     <VColour name="PanelDarkAlpha09" colour="PanelDark" modifier="alpha=0.9" />

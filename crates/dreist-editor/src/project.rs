@@ -32,11 +32,19 @@ fn collect(n: &mut Node, src_samples: Option<&Path>, dest_samples: &Path, embed:
             Ok(r) => r.to_path_buf(),
             Err(_) => {
                 // Keep the relative layout when it came from a samples folder.
-                let target_rel = if path.is_absolute() { PathBuf::from(abs.file_name().unwrap_or_default()) } else { path.to_path_buf() };
+                // A name that climbs out (`..`) or is absolute copies by file name
+                // only: the copy stays inside the samples folder.
+                let plain = path.components().all(|c| matches!(c, std::path::Component::Normal(_)));
+                let target_rel = if plain { path.to_path_buf() } else { PathBuf::from(abs.file_name().unwrap_or_default()) };
                 // A REX ".truncated" name copies the file without it.
                 let target = dreist_engine::rex::strip_truncated(&dest_samples.join(&target_rel)).0;
                 let src = dreist_engine::rex::strip_truncated(&abs).0;
-                if !target.exists() {
+                // Only audio and REX files are copied: a damaged or hostile
+                // document must not pull other files into the folder.
+                let audio = src.extension().and_then(|e| e.to_str()).is_some_and(|e| dreist_engine::audio::is_supported(e) || dreist_engine::rex::is_rex(&src));
+                if !audio {
+                    errors.push(format!("{}: not an audio file, not copied", src.display()));
+                } else if !target.exists() {
                     if let Some(parent) = target.parent() {
                         let _ = std::fs::create_dir_all(parent);
                     }
@@ -264,6 +272,36 @@ mod tests {
         assert!(!dir.join("Other.samples").exists());
         let l = &saved.children[0].children[0].children[0];
         assert_eq!(l.attr("AudioFileName").map(std::path::PathBuf::from), Some(dir.join("Song.samples/hit.wav")));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Names that climb out of the samples folder copy by file name, and
+    /// files that are not audio are not copied at all.
+    #[test]
+    fn save_copies_only_audio_into_the_samples_folder() {
+        let dir = std::env::temp_dir().join(format!("dreist-proj-hostile-{}", std::process::id()));
+        let src = dir.join("in/Song.samples");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(dir.join("in/up.wav"), b"RIFF").unwrap();
+        let secret = dir.join("secret.txt");
+        std::fs::write(&secret, b"x").unwrap();
+        let mut doc = new_document();
+        let mut eng = Node::new("Engine", Some("Engine0"));
+        let mut pad = Node::new("Pad", Some("Pad0"));
+        for (i, name) in ["../up.wav", &secret.to_string_lossy()].iter().enumerate() {
+            let mut layer = Node::new("Layer", Some(&format!("Layer{i}")));
+            layer.set("AudioFileName", name);
+            pad.children.push(layer);
+        }
+        eng.children.push(pad);
+        doc.children.push(eng);
+        let out_dir = dir.join("out/deeper");
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let (_, errors) = save(&doc, Some(&src), &out_dir.join("Song.geist"), true).unwrap();
+        assert!(out_dir.join("Song.samples/up.wav").exists());
+        assert!(!out_dir.join("up.wav").exists());
+        assert!(!out_dir.join("Song.samples/secret.txt").exists());
+        assert_eq!(errors.len(), 1, "{errors:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

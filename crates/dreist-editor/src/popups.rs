@@ -16,8 +16,17 @@ use crate::model::Model;
 
 /// Layer filter algorithms (`round(FilterAlgorithm · 3)`, [re:9f92ff]).
 pub const FILTER_ALGORITHM_LABELS: [&str; 4] = ["Japan", "SVF", "MS20", "Comb"];
-/// [re:6f3ef7].
-pub const SVF_MODES: [&str; 10] = ["L2", "L4", "H2", "H4", "B2", "B4", "N2", "N4", "P2", "P4"];
+/// The filter type names the layer panel menu and box and the pattern step
+/// tooltip show: the names the original sets for each core's modes at
+/// start-up ([re:5d2e81]), in each core's mode order.
+pub const SH101_TYPE_NAMES: [&str; 22] = [
+    "LPF 2 pole", "LPF 4 pole", "BPF 2 pole", "BPF 4 pole", "HPF 2 pole", "HPF 4 pole", "Peak 2 pole", "1N + 2P", "2N + 2P (8ve)", "2N + 2L (8ve)", "2N + 1H + 1L (8ve)", "2P + 2N (8ve)",
+    "2H + 2N (8ve)", "1H + 1L + 2N (8ve)", "2N + 2P + 2N (8ve)", "Notch 2 pole", "Notch 4 pole", "2N + 2L", "2H + 2N", "1H + 2N + 1L (8ve)", "2N + 2N (+8ve)", "2N + 2N (-8ve)",
+];
+/// The SVF modes in order: L2, L4, H2, H4, B2, B4, N2, N4, P2, P4 ([re:6f3ef7]).
+pub const SVF_TYPE_NAMES: [&str; 10] = ["LPF 2 pole", "LPF 4 pole", "HPF 2 pole", "HPF 4 pole", "BPF 2 pole", "BPF 4 pole", "Notch 2 pole", "Notch 4 pole", "Peak 2 pole", "Peak 4 pole"];
+/// The fourth (notch) keeps its core name.
+pub const MS20_TYPE_NAMES: [&str; 4] = ["Low pass", "Band pass", "High pass", "Notch"];
 /// The comb types: Positive below 0.5, Negative from 0.5 (the original's layer panel).
 const COMB_MODES: [&str; 2] = ["Positive", "Negative"];
 
@@ -26,9 +35,9 @@ const COMB_MODES: [&str; 2] = ["Positive", "Negative"];
 /// 0..=1, which each core rounds back to its mode.
 pub fn filter_types(a: usize) -> &'static [&'static str] {
     match a {
-        0 => &dreist_dsp::sh101::SH101_MODES,
-        1 => &SVF_MODES,
-        2 => &dreist_dsp::ms20::MS20_MODES,
+        0 => &SH101_TYPE_NAMES,
+        1 => &SVF_TYPE_NAMES,
+        2 => &MS20_TYPE_NAMES,
         _ => &COMB_MODES,
     }
 }

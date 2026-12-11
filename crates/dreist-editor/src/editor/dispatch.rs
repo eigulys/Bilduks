@@ -59,6 +59,7 @@ impl dreist_gui::render::CustomDraw for Drawer<'_> {
             || self.midiconsole.draw(r, p, c)
             || self.modals.draw(r, p, c)
             || (c.overload == "LearnOverlay" && draw_learn(self.learn, r, p))
+            || (c.overload == super::undo_popup::UNDO_DISPLAY && super::undo_popup::draw(r, p, c))
     }
 
     fn draw_over(&self, r: &dreist_gui::render::Renderer, p: &mut dreist_gui::paint::Painter, c: &Ctrl) {
@@ -301,6 +302,11 @@ impl Editor {
             changed |= self.tools_help_menu(ev);
             changed |= self.text_commit(ev);
             if let Some(f) = self.browser.as_mut().and_then(|b| b.slice_request.take()) {
+                // The panel's own region preview stops, unless the browser
+                // just started the new file's (one preview voice).
+                if self.slicer.open && self.slicer.previewing() && !self.outbox.iter().any(|c| matches!(c, Command::Preview(Some(_)))) {
+                    self.outbox.push(crate::command::msg(dreist_engine::binding::id::STOP_PREVIEW, &[], &[]));
+                }
                 self.slicer.auto_load = self.browser.as_ref().is_some_and(|b| b.auto_load());
                 changed |= self.slicer.start(&self.model, &f);
                 self.slicer.flush(&mut self.model, &mut self.outbox);
@@ -348,11 +354,12 @@ impl Editor {
             p.sync(&mut self.app, &self.model);
         }
         self.inspector.sync(&mut self.app, &self.model);
-        self.inspector.learn_buttons(&mut self.app, self.learn.active);
+        self.inspector.learn_buttons(&mut self.app, &self.model, self.learn.active);
         for m in &mut self.mixers {
             m.sync(&mut self.app, &self.model);
         }
         if let Some(sc) = &mut self.scenes {
+            sc.key_mode = self.modals.options.int("MIDINumbering", 1).clamp(0, 2) as u8;
             sc.sync(&mut self.app, &self.model);
         }
         if let Some(mm) = &mut self.midimap {
@@ -388,6 +395,7 @@ impl Editor {
             b.sync(&mut self.app, &self.model);
         }
         self.transmod.sync(&mut self.app, &self.model);
+        self.end_cancelled_rename();
         popups::sync(&mut self.app, &self.model, &self.popup_paths);
         self.invalidate_changes(&before);
     }
@@ -607,6 +615,8 @@ impl Editor {
         let gesture =
             matches!(ev, UiEvent::ValueChanged { .. } | UiEvent::Mouse { kind: dreist_gui::app::MouseKind::Down | dreist_gui::app::MouseKind::RightDown | dreist_gui::app::MouseKind::Drag, .. });
         let before = (!self.history.mid_gesture(gesture)).then(|| self.model.doc.clone());
+        let names = matches!(ev, UiEvent::TextCommitted { .. }).then(|| self.shown_names());
+        let saves = self.history.saves();
         let n = self.outbox.len();
         let sel_before = (self.model.engine, self.model.pad[self.model.engine], self.model.layer[self.model.engine]);
         let mut changed = self.route(ev);
@@ -644,9 +654,12 @@ impl Editor {
             b
         });
         let doc_changed = before.as_ref().is_some_and(|b| *b != self.model.doc);
-        let label = if doc_changed { self.undo_label(ev) } else { String::new() };
+        // A rename is named by its old and new name.
+        let renamed = names.filter(|_| doc_changed).and_then(|b| super::undo_popup::rename_label(&b, &self.shown_names()));
+        let label = if doc_changed { renamed.unwrap_or_else(|| self.undo_label(ev)) } else { String::new() };
         let limit = self.undo_limit();
         self.history.after_event(gesture, before, doc_changed, label, limit);
+        self.history.settle(saves);
         if changed || self.outbox.len() > n {
             self.sync();
         }

@@ -8,7 +8,8 @@
 //!   min 90), Path, Name (170, min 90), Min, Max, Type (90), Focus (40), rows
 //!   20 px. Locale reads "MIDI Ch %d CC %d" or "Host param %d"; Clear is the
 //!   icon-font glyph U+E922; Type is a popup of the binding types; Min/Max are
-//!   value steppers for continuous bindings only; Focus (only for bindings
+//!   value steppers for continuous bindings only (integers in the target's
+//!   units where the original uses an integer stepper, `binding_text`); Focus (only for bindings
 //!   with a target mode) shows ☑/☐ and is disabled for messages
 //!   0x1b2–0x1bf. Table styles `BrowserListViewStyle` /
 //!   `BrowserListViewHeaderStyle`.
@@ -301,6 +302,34 @@ pub fn binding_value(r: &Row, v: f32) -> f32 {
     }
 }
 
+/// `v` as a stream in its default float format with `prec` significant
+/// digits writes it (`%g`: no trailing zeros, so 1 reads "1").
+fn format_g(v: f32, prec: i32) -> String {
+    if v == 0.0 || !v.is_finite() {
+        return if v.is_finite() { "0".into() } else { v.to_string() };
+    }
+    let exp = v.abs().log10().floor() as i32;
+    if exp < -4 || exp >= prec {
+        return format!("{:.*e}", (prec - 1).max(0) as usize, v);
+    }
+    let s = format!("{:.*}", (prec - 1 - exp).max(0) as usize, v);
+    if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
+}
+
+/// The Min/Max stepper text as the original sets its stepper up: integers
+/// for note numbers (0..128), sends (0..100), master tune (−12..12) and
+/// the parameters and gains in their own units, the float stepper's
+/// default stream format (two significant digits) otherwise.
+pub fn binding_text(r: &Row, v: f32) -> String {
+    let int = |x: f32| format!("{}", x.round() as i32);
+    match r.message {
+        Some(0x22) => int(v * 128.0),
+        Some(0x55 | 0x5c | 0x5d | 0x5e | 0x82 | 0x95 | 0x98) => int(v * 100.0),
+        Some(0x24 | 0x4e | 0x66 | 0x90 | 0x9f | 0xa5 | 0xa6 | 0x15f) => int(binding_value(r, v)),
+        _ => format_g(v, 2),
+    }
+}
+
 /// `BindingsLocked`: the loaded project keeps the current bindings
 /// ([re:92292a] skips restoring "Bindings" while
 /// the bindings are locked).
@@ -404,6 +433,12 @@ impl MidiMap {
         })
     }
 
+    /// The table's column widths.
+    #[cfg(test)]
+    pub(crate) fn column_widths(&self) -> [f32; 8] {
+        self.widths
+    }
+
     /// 0x3 `e_registryMIDIOptionsChanged` [send notes, send CCs].
     pub fn midi_options_message(&self) -> Command {
         crate::command::msg(dreist_engine::binding::id::REGISTRY_MIDI_OPTIONS_CHANGED, &[], &[self.send_notes as i32 as f32, self.send_cc as i32 as f32])
@@ -418,7 +453,7 @@ impl MidiMap {
         }
     }
 
-    fn rebuild(model: &Model, out: &mut Vec<Command>) {
+    fn rebuild(model: &mut Model, out: &mut Vec<Command>) {
         out.push(model.rebuild_command());
     }
 
@@ -680,7 +715,7 @@ impl MidiMap {
         let hfont = s.font(HEADER_STYLE);
         p.fill_rect(RectF::new(0.0, 0.0, w, HEADER), hfill);
         for (i, (x, cw)) in cols.iter().enumerate() {
-            p.text(RectF::new(x + 4.0, 0.0, cw - 8.0, HEADER), COLUMNS[i].0, htext, &hfont, HAlign::Left, VAlign::Center);
+            p.text(RectF::new(x + 4.0, 0.0, cw - 8.0, HEADER), COLUMNS[i].0, htext, &hfont, s.h_align(HEADER_STYLE), VAlign::Center);
             p.fill_rect(RectF::new(x + cw - 1.0, 0.0, 1.0, HEADER), hdiv);
         }
         let visible = ((h - HEADER) / ROW).ceil() as usize;
@@ -697,12 +732,17 @@ impl MidiMap {
             let cell = |i: usize| RectF::new(cols[i].0 + 4.0, y, cols[i].1 - 8.0, ROW);
             p.text(RectF::new(cols[0].0, y, cols[0].1, ROW), "\u{e922}", text, &icons, HAlign::Center, VAlign::Center);
             for (i, t) in [(1, row.locale()), (2, row.path.clone()), (3, row.name.clone())] {
-                let shown = p.fonts.shorten(&font, &t, cols[i].1 - 8.0, dreist_gui::style::Shorten::End);
+                let shown = p.fonts.shorten(&font, &t, cols[i].1 - 8.0, dreist_gui::style::Shorten::Ellipsis);
                 p.text(cell(i), &shown, text, &font, HAlign::Left, VAlign::Center);
             }
             if row.kind == 0 {
-                p.text(cell(4), &format!("{:.2}", binding_value(row, row.min)), text, &font, HAlign::Left, VAlign::Center);
-                p.text(cell(5), &format!("{:.2}", binding_value(row, row.max)), text, &font, HAlign::Left, VAlign::Center);
+                // Value steppers: the value and the up / down arrows.
+                for (i, v) in [(4, row.min), (5, row.max)] {
+                    p.text(cell(i), &binding_text(row, v), text, &font, HAlign::Left, VAlign::Center);
+                    let ax = cols[i].0 + cols[i].1 - 13.0;
+                    p.text(RectF::new(ax, y, 10.0, ROW / 2.0 + 2.0), "▴", text, &font, HAlign::Center, VAlign::Center);
+                    p.text(RectF::new(ax, y + ROW / 2.0 - 2.0, 10.0, ROW / 2.0 + 2.0), "▾", text, &font, HAlign::Center, VAlign::Center);
+                }
             }
             p.text(cell(6), &format!("{} ▾", BINDING_TYPES[row.kind]), text, &font, HAlign::Left, VAlign::Center);
             if row.target_mode {
@@ -777,6 +817,18 @@ mod tests {
         assert!((binding_value(&r, 0.0) + 1.0).abs() < 1e-4);
         r.message = Some(0x12);
         assert_eq!(binding_value(&r, 0.3), 0.3);
+        // Stepper text: integers where the original's stepper is an
+        // integer one, the float format otherwise.
+        assert_eq!(binding_text(&r, 0.3), "0.3");
+        assert_eq!((binding_text(&r, 0.0).as_str(), binding_text(&r, 1.0).as_str(), binding_text(&r, 0.25).as_str()), ("0", "1", "0.25"));
+        r.message = Some(0xa5);
+        assert_eq!((binding_text(&r, 0.0).as_str(), binding_text(&r, 1.0).as_str()), ("-100", "6"));
+        r.message = Some(0x22);
+        assert_eq!(binding_text(&r, 1.0), "128");
+        r.message = Some(0x5c);
+        assert_eq!(binding_text(&r, 0.5), "50");
+        r.message = Some(0xa6);
+        assert_eq!(binding_text(&r, 0.0), "-12");
         let from = doc();
         let mut to = Node::new("root", None);
         to.children.push(Node::new("BindingMap", Some("Bindings")));

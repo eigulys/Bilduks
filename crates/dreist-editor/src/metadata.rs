@@ -59,8 +59,7 @@ impl MetaData {
         let e = model.engine;
         let Some(file) = model.layer_sample(e, model.pad[e], model.layer[e]) else { return false };
         let Some((frames, sr)) = dreist_engine::audio::info(&file) else { return false };
-        let gsa = file.with_extension("gsa");
-        let a = SliceFile::load(&gsa).unwrap_or_else(|| {
+        let a = SliceFile::load_for(&file).unwrap_or_else(|| {
             let mut a = SliceFile::new(frames as u32);
             (a.bpm, a.bars, a.beats, _) = dreist_engine::engine::guess_key_data(frames as u32, sr, Some(&file));
             a
@@ -166,11 +165,12 @@ impl MetaData {
                     "CancelButton" => self.close(app),
                     "SaveButton" => {
                         if let Some((file, _, _, a)) = &self.open {
-                            if a.save(&file.with_extension("gsa")).is_err() {
+                            if a.save_for(file).is_err() {
                                 // [re:af34e2] (port: a message menu).
                                 app.open_menu(path, vec![dreist_gui::menu::item("Metadata failed to save - is the directory read only?", false)], None);
                             }
-                            out.push(model.rebuild_command());
+                            // Sample metadata only: the document is unchanged.
+                            out.push(Command::Rebuild { doc: Box::new(model.doc.clone()), samples: model.samples.clone() });
                         }
                         self.close(app);
                     }

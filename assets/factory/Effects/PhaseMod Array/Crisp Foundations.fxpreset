@@ -1,5 +1,5 @@
 <root>
     <Effect name="Effect" version="2" EffectType="PhaseMod Array" Mix="0.3650000095367432" Parameter1="0.5" Parameter2="0.60999995470047" Parameter3="1" Parameter4="0.7450000047683716" Parameter5="0.3499999940395355">
-        <VFixedString_260 name="PresetName" string="C:\Users\lawrence_fx\Documents\FXpansion\Geist2\Effects\PhaseMod Array\Crisp Foundations.fxpreset" />
+        <VFixedString_260 name="PresetName" string="Crisp Foundations" />
     </Effect>
 </root>

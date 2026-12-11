@@ -28,6 +28,7 @@
     <VColour name="WaveMarker" colour="#EDF1F2" />
     <VColour name="WaveLoopMarker" colour="#73ACDB" />
     <VColour name="WaveEnvelope" colour="#73ACDB" />
+    <VColour name="WaveEnvelopeFill" colour="WaveEnvelope" modifier="alpha=0.35" />
     <VColour name="PanelDarkestAlpha075" colour="PanelDarkest" modifier="alpha=0.75" />
     <VColour name="PanelDarkAlpha07" colour="PanelDark" modifier="alpha=0.7" />
     <VColour name="PanelDarkAlpha09" colour="PanelDark" modifier="alpha=0.9" />

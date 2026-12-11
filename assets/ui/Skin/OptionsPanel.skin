@@ -2,18 +2,18 @@
 <root>
     <CtrlPanel name="CtrlPanel" rect="0, 0, 502, 542" style="DialogPanelStyle">
         <CtrlLabeller name="CtrlPanel" rect="2, 2, 498, 464" ARLeft="FNear 2.0000" ARRight="FNear 2.0000" ARTop="FNear 2.0000" enumTextPosition="Left" id="100000" style="DialogPanelRightLabelStyle">
-            <CtrlButton name="MultiButton" rect="280, 8, 16, 16" displayName="Pattern editor right click opens menu" id="100000" style="DefaultCheckboxButtonStyle" />
-            <CtrlButton name="ForceModeButton" rect="280, 32, 16, 16" displayName="Forced layers fall through if none found" id="100000" style="DefaultCheckboxButtonStyle" />
-            <CtrlButton name="AutoAssign" rect="280, 56, 16, 16" displayName="Auto assign MIDI CC's to graphs for export" id="100000" style="DefaultCheckboxButtonStyle" />
-            <CtrlButton name="QuantizeREXButton" rect="280, 80, 16, 16" displayName="Quantize loops on load" id="100000" style="DefaultCheckboxButtonStyle" />
-            <CtrlButton name="PreFadeButton" rect="280, 104, 16, 16" displayName="Auxes are pre fade by default" id="100000" style="DefaultCheckboxButtonStyle" />
-            <CtrlButton name="ResetLayersButton" rect="280, 128, 16, 16" displayName="Reset layer settings on load" id="100000" style="DefaultCheckboxButtonStyle" />
-            <CtrlButton name="ActiveSensingButton" rect="280, 152, 16, 16" displayName="Send Active Sensing Messages" id="100000" style="DefaultCheckboxButtonStyle" />
-            <CtrlButton name="RestoreOutputsButton" rect="280, 176, 16, 16" displayName="Restore outputs on preset load" id="100000" style="DefaultCheckboxButtonStyle" />
-            <CtrlButton name="KeyboardButton" rect="280, 200, 16, 16" displayName="Respond to keyboard controls" id="100000" style="DefaultCheckboxButtonStyle" />
-            <CtrlButton name="ExtendedKeyboardButton" rect="280, 224, 16, 16" displayName="Respond to extended keyboard controls" id="100000" style="DefaultCheckboxButtonStyle" />
-            <CtrlButton name="YAxisPadVelocityButton" rect="280, 248, 16, 16" displayName="Use Y-axis pad velocity mode" id="100000" style="DefaultCheckboxButtonStyle" />
-            <CtrlButton name="RetardButton" rect="280, 272, 16, 16" displayName="Use Audio Unit host timing correction" id="100000" style="DefaultCheckboxButtonStyle" />
+            <CtrlButton name="MultiButton" rect="280, 8, 16, 16" displayName="Pattern editor right click opens menu" id="100000" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
+            <CtrlButton name="ForceModeButton" rect="280, 32, 16, 16" displayName="Forced layers fall through if none found" id="100000" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
+            <CtrlButton name="AutoAssign" rect="280, 56, 16, 16" displayName="Auto assign MIDI CC's to graphs for export" id="100000" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
+            <CtrlButton name="QuantizeREXButton" rect="280, 80, 16, 16" displayName="Quantize loops on load" id="100000" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
+            <CtrlButton name="PreFadeButton" rect="280, 104, 16, 16" displayName="Auxes are pre fade by default" id="100000" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
+            <CtrlButton name="ResetLayersButton" rect="280, 128, 16, 16" displayName="Reset layer settings on load" id="100000" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
+            <CtrlButton name="ActiveSensingButton" rect="280, 152, 16, 16" displayName="Send Active Sensing Messages" id="100000" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
+            <CtrlButton name="RestoreOutputsButton" rect="280, 176, 16, 16" displayName="Restore outputs on preset load" id="100000" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
+            <CtrlButton name="KeyboardButton" rect="280, 200, 16, 16" displayName="Respond to keyboard controls" id="100000" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
+            <CtrlButton name="ExtendedKeyboardButton" rect="280, 224, 16, 16" displayName="Respond to extended keyboard controls" id="100000" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
+            <CtrlButton name="YAxisPadVelocityButton" rect="280, 248, 16, 16" displayName="Use Y-axis pad velocity mode" id="100000" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
+            <CtrlButton name="RetardButton" rect="280, 272, 16, 16" displayName="Use Audio Unit host timing correction" id="100000" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
             <CtrlButtonGroup name="MIDIModeGroup" rect="280, 292, 94, 20" displayName="MIDI numbering" id="100000" intBottomSpacing="0" intLeftSpacing="0" intRightSpacing="0" intTopSpacing="0" optIsVertical="false">
                 <CtrlButton name="CtrlButton" rect="0, 0, 30, 20" id="0" style="DefaultButtonStyle" text="0" />
                 <CtrlButton name="CtrlButton" rect="32, 0, 30, 20" id="1" style="DefaultButtonStyle" text="-2" />

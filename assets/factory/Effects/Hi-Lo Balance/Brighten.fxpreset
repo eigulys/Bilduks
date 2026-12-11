@@ -1,5 +1,5 @@
 <root>
     <Effect name="Effect" version="2" EffectType="Hi-Lo Balance" Mix="0.1849999725818634" Parameter0="0.8650000095367432" Parameter1="0.9150000214576721">
-        <VFixedString_260 name="PresetName" string="C:\Users\lawrence_fx\Documents\FXpansion\Geist2\Effects\Hi-Lo Balance\Brighten.fxpreset" />
+        <VFixedString_260 name="PresetName" string="Brighten" />
     </Effect>
 </root>

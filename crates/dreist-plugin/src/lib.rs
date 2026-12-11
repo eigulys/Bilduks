@@ -127,10 +127,23 @@ impl Default for DreistPlugin {
     }
 }
 
+/// How long the last instance waits for background jobs on its way out.
+const JOBS_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 impl Drop for DreistPlugin {
     fn drop(&mut self) {
-        // The next instance reports to the diagnostics log.
+        // No thread of this plugin may outlive it: the host can unload the
+        // library next.
+        self.bridge.stop();
+        // The next instance reports to the diagnostics log (the last one
+        // stops the log's thread).
         dreist_engine::diag::release(self.diag_id);
+        // The last instance also stops the background jobs (preview
+        // decodes, waveforms, exports, searches) of every instance and
+        // waits for them.
+        if dreist_engine::diag::instances() == 0 && !dreist_engine::jobs::stop_all(JOBS_WAIT) {
+            nih_log!("background jobs still running at unload");
+        }
     }
 }
 
@@ -313,6 +326,7 @@ impl Plugin for DreistPlugin {
         ]);
         self.bridge.sample_rate.store(sr.to_bits(), std::sync::atomic::Ordering::Relaxed);
         let options = dreist_editor::options::render_options();
+        dreist_engine::gsa::configure(dreist_editor::options::slice_info_places(&dreist_editor::options::Options::load()));
         if let Ok(mut bp) = self.bridge.project_path.lock() {
             *bp = self.project_path();
         }
@@ -480,6 +494,7 @@ impl Plugin for DreistPlugin {
         if let Ok(mut s) = self.bridge.state.try_lock() {
             s.playing = engine.is_playing();
             s.song_pos = s.playing.then(|| engine.song_position());
+            s.preview_pos = engine.preview_playback();
             s.host_loop = engine.host_loop_active();
             hand_over(&mut s.editor_messages, &mut engine.editor_messages);
             for m in engine.automation_out.drain(..) {
@@ -495,6 +510,11 @@ impl Plugin for DreistPlugin {
                 *st = engine.current_step(e);
             }
             s.seq_steps = Some(engine.seq_steps());
+            // The values the editor's modulation marks show (filled in
+            // place, no allocation).
+            let view = s.mod_view;
+            engine.fill_live(view, &mut s.mod_live);
+            s.mod_fresh = true;
             s.mods_triggered |= std::mem::take(&mut engine.mods_triggered);
             let held = s.sampler.meters;
             s.sampler = dreist_editor::model::SamplerView::of(&engine.sampler);

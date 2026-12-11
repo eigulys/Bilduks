@@ -52,7 +52,10 @@ pub struct Bridge {
     pub built: AtomicU64,
     request: Mutex<Option<(u64, Node, Option<PathBuf>)>>,
     wake: Condvar,
-    worker: OnceLock<()>,
+    /// The worker thread, until [`Bridge::stop`] joins it.
+    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// The plugin is gone: no worker runs or starts.
+    stopped: std::sync::atomic::AtomicBool,
     /// Decoded samples shared between rebuilds.
     pub cache: Arc<Mutex<dreist_engine::audio::SampleCache>>,
     /// Sample rate (f32 bits) for rebuilds.
@@ -69,6 +72,9 @@ pub struct Bridge {
     /// Running as the standalone app (late blocks are dropouts there; a
     /// host may call irregularly).
     pub standalone: std::sync::atomic::AtomicBool,
+    /// What the last editor window showed beyond the document (tabs,
+    /// selections, the browser's folder and toggles), for the next one.
+    pub view: Mutex<Option<dreist_editor::ViewState>>,
 }
 
 /// A lock that survives a panic elsewhere (the data is plain state).
@@ -112,10 +118,26 @@ impl Bridge {
     }
 
     fn ensure_worker(self: &Arc<Self>) {
-        self.worker.get_or_init(|| {
+        let mut w = lock(&self.worker);
+        if w.is_none() && !self.stopped.load(Ordering::Acquire) {
             let me = Arc::downgrade(self);
-            let _ = std::thread::Builder::new().name("rebuild".into()).spawn(move || worker(me));
-        });
+            *w = std::thread::Builder::new().name("rebuild".into()).spawn(move || worker(me)).ok();
+        }
+    }
+
+    /// The plugin goes away: end the worker and wait for it (a host may
+    /// unload the library right after, and the thread would run code that
+    /// is gone). An open editor's later rebuilds start none.
+    pub fn stop(&self) {
+        {
+            let _request = lock(&self.request);
+            self.stopped.store(true, Ordering::Release);
+            self.wake.notify_all();
+        }
+        let handle = lock(&self.worker).take();
+        if let Some(t) = handle.filter(|t| t.thread().id() != std::thread::current().id()) {
+            let _ = t.join();
+        }
     }
 
     /// With no editor open, what the engine changed in the document (steps
@@ -216,6 +238,9 @@ impl Bridge {
 fn worker(bridge: Weak<Bridge>) {
     loop {
         let Some(me) = bridge.upgrade() else { return };
+        if me.stopped.load(Ordering::Acquire) {
+            return;
+        }
         let retired: Vec<Box<Dreist>> = lock(&me.retired).drain(..).collect();
         drop(retired);
         if lock(&me.state).spare_take.is_none() {
@@ -236,9 +261,9 @@ fn worker(bridge: Weak<Bridge>) {
             continue;
         }
         // Woken by a request; otherwise a periodic sweep (the plugin's
-        // drop ends the loop within one).
+        // drop ends it at once).
         let guard = lock(&me.request);
-        if guard.is_none() {
+        if guard.is_none() && !me.stopped.load(Ordering::Acquire) {
             let _ = me.wake.wait_timeout(guard, std::time::Duration::from_millis(100));
         }
     }
@@ -340,10 +365,14 @@ impl Editor for DreistEditor {
         let gui = match DreistGui::new(&self.theme, model) {
             Ok(mut g) => {
                 g.project_path = project_path;
+                if let Some(v) = lock(&self.bridge.view).as_ref() {
+                    g.restore_view(v);
+                }
                 g.menu_bar = cfg!(feature = "standalone");
                 #[cfg(feature = "standalone")]
                 {
                     g.devices.host = Some(Box::new(crate::standalone::Host));
+                    dreist_gui::window::take_keyboard_focus(true);
                     let (app_items, menus) = g.menu_bar_items();
                     dreist_gui::menubar::install(dreist_editor::product(), &app_items, &menus);
                 }
@@ -413,7 +442,8 @@ impl Editor for DreistEditor {
                     Command::ExportAudio { doc, samples, path, options, reveal, status } => {
                         let sr = f32::from_bits(bridge.sample_rate.load(std::sync::atomic::Ordering::Relaxed));
                         let sr = if sr > 0.0 { sr as u32 } else { 44100 };
-                        std::thread::spawn(move || {
+                        let st = status.clone();
+                        let spawned = dreist_engine::jobs::spawn("export", move || {
                             let samples = samples.unwrap_or_else(|| std::path::PathBuf::from("."));
                             match dreist_editor::command::run_export(&doc, &samples, &path, sr, &options, status.as_ref()) {
                                 Ok(r) => {
@@ -430,6 +460,13 @@ impl Editor for DreistEditor {
                                 Err(e) => nih_log!("export failed: {e}"),
                             }
                         });
+                        // No thread: the export dialog shows the error.
+                        if let Err(e) = spawned {
+                            nih_log!("export failed: {e}");
+                            if let Some(Ok(mut g)) = st.as_ref().map(|s| s.lock()) {
+                                g.result = Some(Err(e.to_string()));
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -466,6 +503,7 @@ impl Editor for DreistEditor {
                 // The last call: the final document, then the headless
                 // sync takes over.
                 sync_session(&bridge, &params, ed, true);
+                *lock(&bridge.view) = Some(ed.view_state());
                 bridge.editor_open.store(false, std::sync::atomic::Ordering::Release);
                 return;
             }
@@ -476,6 +514,7 @@ impl Editor for DreistEditor {
             // Take what the audio thread left, then act on it without the
             // lock (the audio thread only ever try_locks it).
             if let Ok(mut s) = bridge.state.try_lock() {
+                s.mod_view = ed.live_view();
                 inbox.collect(&mut s);
             } else {
                 return;
@@ -485,6 +524,9 @@ impl Editor for DreistEditor {
             }
             if let Some(st) = inbox.seq_steps.take() {
                 ed.set_seq_steps(st);
+            }
+            if let Some(live) = inbox.mod_live.take() {
+                ed.set_live(&live);
             }
             ed.set_host_loop(inbox.host_loop);
             if inbox.tempo > 0.0 {
@@ -501,6 +543,7 @@ impl Editor for DreistEditor {
             }
             ed.model.memory = Some(bridge.sample_bytes.load(Ordering::Acquire));
             ed.set_playback(inbox.playing, inbox.steps, inbox.song_pos);
+            ed.set_preview_position(inbox.preview_pos);
             // The preview volume is editor-side.
             if let Some(view) = inbox.sampler.take() {
                 let sampler = dreist_editor::model::SamplerView { preview_volume: ed.model.sampler.preview_volume, ..view };

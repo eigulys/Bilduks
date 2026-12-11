@@ -184,7 +184,7 @@ impl Editor {
             if name == "LearnButton" {
                 self.learn.active = !self.learn.active;
                 self.learn.target = None;
-                self.inspector.learn_buttons(&mut self.app, self.learn.active);
+                self.inspector.learn_buttons(&mut self.app, &self.model, self.learn.active);
                 return true;
             }
         }

@@ -256,7 +256,7 @@ impl PatMenu {
     #[allow(clippy::too_many_arguments)]
     fn apply(&mut self, app: &mut App, anchor: &[usize], model: &mut Model, clip: &mut Clipboard, n: usize, a: Action, out: &mut Vec<Command>) -> bool {
         let e = model.engine;
-        let rebuild = |model: &Model, out: &mut Vec<Command>| out.push(model.rebuild_command());
+        let rebuild = |model: &mut Model, out: &mut Vec<Command>| out.push(model.rebuild_command());
         let pattern_items = |model: &Model, f: &dyn Fn(usize) -> Action| -> Vec<(String, Action, bool)> {
             (0..PATTERNS)
                 .map(|q| {

@@ -18,11 +18,10 @@ use crate::command::{Command, msg};
 use crate::model::Model;
 use crate::{EditorError, err};
 
-const NOTES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
-
-/// [re:8ad0c7]: note name and octave (C-2 = 0).
-pub fn key_name(n: usize) -> String {
-    format!("{}{}", NOTES[n % 12], n as i32 / 12 - 2)
+/// [re:8ad0c7]: note name and octave in the global numbering mode (C-2 =
+/// scene 0 by default), naturals padded with a space ("C -2", "C#-2").
+pub fn key_name(n: usize, mode: u8) -> String {
+    crate::midiconsole::key_name(n.min(255) as u8, mode, false)
 }
 
 pub struct Scenes {
@@ -45,6 +44,8 @@ pub struct Scenes {
     details_scroll: std::cell::Cell<f32>,
     details_h: std::cell::Cell<f32>,
     last_tick: Option<std::time::Instant>,
+    /// The MIDI note numbering option (`MIDINumbering`) the key names use.
+    pub(crate) key_mode: u8,
 }
 
 impl Scenes {
@@ -92,7 +93,10 @@ fn layout_matrix(m: &mut Ctrl) {
     let h = ((m.rect.h - top - (rows - 1) * sp) / rows).max(0);
     for s in &mut m.children {
         let Some(i) = s.attr("cell").and_then(|v| v.parse::<i32>().ok()) else { continue };
-        let r = Rect::new((i % cols) * (w + sp), top + (i / cols) * (h + sp), w, h);
+        // Rows stack bottom-up: a bank's first scene (C-2 on the first
+        // bank) is the bottom-left cell, as on the pads.
+        let row = rows - 1 - (i / cols).min(rows - 1);
+        let r = Rect::new((i % cols) * (w + sp), top + row * (h + sp), w, h);
         if s.rect != r {
             s.set_rect(r);
         }
@@ -154,6 +158,7 @@ impl Scenes {
             last_tick: None,
             details_scroll: Default::default(),
             details_h: Default::default(),
+            key_mode: 1,
         })
     }
 
@@ -199,7 +204,7 @@ impl Scenes {
                     .into();
                     for k in &mut c.children {
                         match k.name.as_str() {
-                            "SelectButton" => k.text = key_name(n),
+                            "SelectButton" => k.text = key_name(n, self.key_mode),
                             "NameLabel" => {
                                 k.text = model.scene_name(n);
                                 k.style = if is_sel { "SceneSelectedNameLabelStyle" } else { "SceneNameLabelStyle" }.into();
@@ -503,8 +508,11 @@ impl Scenes {
 mod tests {
     #[test]
     fn key_names() {
-        assert_eq!(super::key_name(0), "C-2");
-        assert_eq!(super::key_name(8), "G#-2");
-        assert_eq!(super::key_name(60), "C3");
+        // Naturals padded with a space, as the original's key names.
+        assert_eq!(super::key_name(0, 1), "C -2");
+        assert_eq!(super::key_name(8, 1), "G#-2");
+        assert_eq!(super::key_name(12, 1), "C -1");
+        assert_eq!(super::key_name(60, 1), "C 3");
+        assert_eq!(super::key_name(0, 2), "C -1");
     }
 }

@@ -31,14 +31,35 @@ const HELP: [(&str, &str); 7] = [
     ("SourceList", "Set where the sampler takes its input from"),
 ];
 
+/// What the envelopes' hold does in the layer's playback mode, after its
+/// name in the fader and handle tooltips while hovering (not in the value
+/// readout of a drag): one-shot layers hold the sustain level for the hold
+/// time before the release; length-bound layers stay at full level for
+/// that share of the played length; gated and looping layers sustain until
+/// the note ends, so the hold is not used.
+pub(crate) fn hold_note(mode: &str) -> &'static str {
+    match mode {
+        "OneShot" => " (time at sustain before the release)",
+        "OneShotLengthBound" => " (share of the sample at full level)",
+        _ => " (not used: the note holds the sustain)",
+    }
+}
+
+/// The current layer's playback mode name.
+pub(crate) fn layer_mode(model: &crate::model::Model) -> String {
+    let e = model.engine;
+    model.layer_node(e, model.pad[e], model.layer[e]).and_then(|n| n.attr("PlaybackMode")).map_or("OneShot", dreist_dsp::voice::PlaybackMode::canonical).to_string()
+}
+
 impl Editor {
     /// Show the tooltip for the control at `path` (or the nearest parent
     /// that has one), else hide it.
     pub(crate) fn update_tooltip(&mut self, path: &[usize]) {
         let found = (0..=path.len()).rev().find_map(|n| self.tooltip_text(&path[..n]).map(|t| (n, t)));
         match found {
-            Some((n, (text, pos))) => {
+            Some((n, (text, pos))) if self.hints_shown() || self.shows_values(&path[..n]) => {
                 let anchor = path[..n].to_vec();
+                let text = if self.on_modulation_part(&anchor) { transmod_label(&text) } else { text };
                 // [re:17719e]: the
                 // path buttons' tooltips are the delayed kind.
                 if self.app.ctrl(&anchor).is_some_and(|c| c.overload == "BrowserPathNavigator") {
@@ -54,7 +75,32 @@ impl Editor {
                     None => self.app.set_tooltip(&anchor, &text, pos),
                 }
             }
-            None => self.app.hide_tooltip(),
+            _ => self.app.hide_tooltip(),
+        }
+    }
+
+    /// The control's tooltip reads out a value (kept with hints off): knobs,
+    /// sliders and value boxes, the grids and wave displays, whose
+    /// tooltips give the step or marker under the pointer, and the velocity
+    /// split editors, which read out their velocities.
+    pub(crate) fn shows_values(&self, path: &[usize]) -> bool {
+        self.app.ctrl(path).is_some_and(|c| {
+            matches!(c.class.as_str(), "CtrlKnob" | "CtrlTransmodKnob" | "CtrlSlider" | "CtrlTransmodSlider" | "CtrlValueBox")
+                || ["Grid", "Wave", "Graph", "VelocitySplit"].iter().any(|k| c.overload.contains(k))
+        })
+    }
+
+    /// Whether the pointer is over the part of a transmod control that edits
+    /// its modulation: a knob's ring or a slider's right strip.
+    fn on_modulation_part(&self, path: &[usize]) -> bool {
+        let Some(c) = self.app.ctrl(path) else { return false };
+        let (ox, oy) = self.app.origin(path);
+        let (mx, my) = self.app.mouse_pos();
+        let (x, y) = (mx - ox as f32, my - oy as f32);
+        match c.class.as_str() {
+            "CtrlTransmodKnob" => !dreist_gui::cursor::knob_centre(c, x, y),
+            "CtrlTransmodSlider" => x >= c.rect.w as f32 - (c.rect.w as f32 * c.attr_f32("realModDim", 0.25)).round(),
+            _ => false,
         }
     }
 
@@ -100,7 +146,11 @@ impl Editor {
         // Layer panel ([re:7eb9d2]).
         if let Some(par) = self.inspector.layer_param_at(path, name) {
             let e = self.model.engine;
-            let label = crate::transmod::camel_words(par.enum_name());
+            let mut label = crate::transmod::camel_words(par.enum_name());
+            // #200: what the hold does, while hovering with hints on.
+            if matches!(par, dreist_formats::LayerParam::AmpEnvHold | dreist_formats::LayerParam::FreeEnvHold) && !self.app.dragging && self.hints_shown() {
+                label.push_str(hold_note(&layer_mode(&self.model)));
+            }
             if c.class == "CtrlButton" || c.class == "CtrlPopupButton" {
                 // The Algorithm and Type popups: the parameter and its pick.
                 if c.class == "CtrlPopupButton" {
@@ -116,7 +166,7 @@ impl Editor {
             let node = self.model.layer_node(e, self.model.pad[e], self.model.layer[e]);
             let s = src
                 .as_ref()
-                .filter(|_| c.class == "CtrlTransmodKnob")
+                .filter(|_| matches!(c.class.as_str(), "CtrlTransmodKnob" | "CtrlTransmodSlider"))
                 .map(|(l, s)| (l.as_str(), node.and_then(|n| dreist_engine::engine::doc::attr_name(par.name(), *s).and_then(|a| n.f32(&a))).unwrap_or(0.0)));
             return below(transmod_text(Conv::layer(par, predelay_ms), &label, v, s));
         }
@@ -179,7 +229,7 @@ impl Editor {
         if c.overload == "LayerWaveDisplay" {
             let (ox, oy) = self.app.origin(path);
             let (mx, my) = self.app.mouse_pos();
-            return self.inspector.wave_tooltip(&self.app, &self.model, path, mx - ox as f32, my - oy as f32).map(|t| (t, Pos::Below));
+            return self.inspector.wave_tooltip(&self.app, &self.model, path, mx - ox as f32, my - oy as f32, self.hints_shown()).map(|t| (t, Pos::Below));
         }
         if c.overload == "PatternGraph" {
             let ox = self.app.origin(path).0 as f32;
@@ -225,5 +275,14 @@ impl Editor {
         let note = (12 + n).min(127) as u8;
         let mode = crate::options::Options::load().int("MIDINumbering", 1).clamp(0, 2) as u8;
         format!("{name} | Steps: {steps} | Res: {res} | MIDI: {} (Note: {note})", crate::midiconsole::key_name(note, mode, false))
+    }
+}
+
+/// A transmod control's tooltip over its modulation part: the parameter
+/// named "<parameter> (transmod)" (before the first colon, else at the end).
+fn transmod_label(text: &str) -> String {
+    match text.find(':') {
+        Some(i) => format!("{} (transmod){}", &text[..i], &text[i..]),
+        None => format!("{text} (transmod)"),
     }
 }

@@ -1,5 +1,5 @@
 <root>
     <Effect name="Effect" version="2" EffectType="Dirty DAC" Mix="1">
-        <VFixedString_260 name="PresetName" string="C:\Users\lawrence_fx\Documents\FXpansion\Geist2\Effects\Dirty DAC\Low.fxpreset" />
+        <VFixedString_260 name="PresetName" string="Low" />
     </Effect>
 </root>

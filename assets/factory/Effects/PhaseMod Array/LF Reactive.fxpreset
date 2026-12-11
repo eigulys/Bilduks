@@ -1,5 +1,5 @@
 <root>
     <Effect name="Effect" version="2" EffectType="PhaseMod Array" Mix="1" Parameter2="0.550000011920929" Parameter3="0.2350000143051148" Parameter4="0.004999995231628418" Parameter5="0.3100000023841858">
-        <VFixedString_260 name="PresetName" string="C:\Users\lawrence_fx\Documents\FXpansion\Geist2\Effects\PhaseMod Array\LF Reactive.fxpreset" />
+        <VFixedString_260 name="PresetName" string="LF Reactive" />
     </Effect>
 </root>

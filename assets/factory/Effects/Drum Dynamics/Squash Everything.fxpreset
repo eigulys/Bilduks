@@ -1,5 +1,5 @@
 <root>
     <Effect name="Effect" version="2" EffectType="Drum Dynamics" Mix="1">
-        <VFixedString_260 name="PresetName" string="C:\Users\lawrence_fx\Documents\FXpansion\Geist2\Effects\Drum Dynamics\Squash Everything.fxpreset" />
+        <VFixedString_260 name="PresetName" string="Squash Everything" />
     </Effect>
 </root>

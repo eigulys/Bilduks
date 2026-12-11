@@ -112,6 +112,7 @@ impl Editor {
             menu(ed, "LoadButton", 0);
         };
         match id {
+            accel::NEW_PRESET => self.new_preset(),
             0x16a => menu(self, "ToolButton", 0),
             0x16c => file(self, FileAction::OpenPreset),
             0x16d => file(self, FileAction::Open(Part::Engine(e))),

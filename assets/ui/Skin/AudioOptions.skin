@@ -29,7 +29,7 @@
             </CtrlPanel>
         </CtrlPanel>
         <CtrlButton name="Refresh" rect="10, 570, 80, 20" ARLeft="FNear 10.0000" ARTop="FFar 30.0000" ARBottom="FFar 20.0000" optIsMomentary="true" style="DefaultButtonStyle" text="Refresh" />
-        <CtrlButton name="CheckBox" rect="116, 571, 20, 20" style="DefaultCheckboxButtonStyle" />
+        <CtrlButton name="CheckBox" rect="116, 571, 20, 20" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
         <CtrlButton name="Close" rect="240, 570, 70, 20" ARLeft="FFar 80.0000" ARRight="FFar 70.0000" ARTop="FFar 30.0000" ARBottom="FFar 20.0000" style="DefaultButtonStyle" text="Close" />
     </CtrlPanel>
 </root>

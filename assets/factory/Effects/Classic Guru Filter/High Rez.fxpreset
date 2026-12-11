@@ -1,5 +1,5 @@
 <root>
     <Effect name="Effect" version="2" EffectType="Classic Guru Filter" Mix="0.8299999833106995" Parameter0="0.009999990463256836" Parameter1="0.6150000095367432" Parameter2="0.7649999856948853">
-        <VFixedString_260 name="PresetName" string="C:\Users\lawrence_fx\Documents\FXpansion\Geist2\Effects\Classic Guru Filter\High Rez.fxpreset" />
+        <VFixedString_260 name="PresetName" string="High Rez" />
     </Effect>
 </root>

@@ -1,5 +1,5 @@
 <root>
     <Effect name="Effect" version="2" EffectType="Driver" Level="0.5450000166893005" Mix="1" Parameter0="0.15625" Parameter1="0.9000000357627869" Parameter3="0.5299999713897705" Parameter4="1" Parameter5="1" Parameter6="0.1800000071525574" Parameter7="0.5249999761581421" Parameter8="0.6200000047683716">
-        <VFixedString_260 name="PresetName" string="C:\Users\lawrence_fx\Documents\FXpansion\Geist2\Effects\Driver\Transistor Drive.fxpreset" />
+        <VFixedString_260 name="PresetName" string="Transistor Drive" />
     </Effect>
 </root>

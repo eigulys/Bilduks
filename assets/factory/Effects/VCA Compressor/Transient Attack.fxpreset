@@ -1,5 +1,5 @@
 <root>
     <Effect name="Effect" version="2" EffectType="VCA Compressor" Mix="1" Parameter0="0.1950000077486038" Parameter1="0.1349999904632568" Parameter2="0.6150000095367432" Parameter3="0.4300000071525574" Parameter4="0.6150000095367432" Parameter5="0.7950000166893005">
-        <VFixedString_260 name="PresetName" string="C:\Users\lawrence_fx\Documents\FXpansion\Geist2\Effects\VCA Compressor\Transient Attack.fxpreset" />
+        <VFixedString_260 name="PresetName" string="Transient Attack" />
     </Effect>
 </root>

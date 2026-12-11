@@ -1,5 +1,5 @@
 <root>
     <Effect name="Effect" version="2" EffectType="Maul" Mix="1" Parameter0="0.21875" Parameter1="0.3600000143051148" Parameter2="1" Parameter3="1" Parameter4="0.6200000047683716" Parameter6="0.3749999701976776" Parameter7="1" Parameter8="0.6200000047683716">
-        <VFixedString_260 name="PresetName" string="C:\Users\lawrence_fx\Documents\FXpansion\Geist2\Effects\Maul\Low Mid Boost.fxpreset" />
+        <VFixedString_260 name="PresetName" string="Low Mid Boost" />
     </Effect>
 </root>

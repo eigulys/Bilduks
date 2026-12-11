@@ -2,7 +2,8 @@
 //! one [re:052ee5] per effect slot (header = effect type in upper
 //! case, `SetupPanel` with input trim / mix / output) holding the effect's
 //! own skin (`Effects/FX/<name>.skin`, table in [re:46bffe]
-//! [re:a200d6]), plus `EmptyEffect.skin` to add one.
+//! [re:a200d6]); every slot without an effect (of six) shows
+//! `EmptyEffect.skin` to add one there.
 //!
 //! [re:0e72ae] binds `Control<n>` to effect
 //! parameter n−1 (up to 12); changes post `e_setFXParameter` 0x59 with index
@@ -30,6 +31,8 @@ use dreist_gui::{Ctrl, Rect, Skin};
 use crate::command::{Command, msg};
 use crate::model::Model;
 
+/// Effect slots in a chain.
+pub const SLOTS: usize = 6;
 pub const CATEGORIES: [&str; 6] = ["Distortion", "Dynamics", "EQ", "Filters", "FX", "Reverbs"];
 #[cfg(test)]
 use dreist_formats::params::effect_category as category;
@@ -513,7 +516,26 @@ impl FxPanel {
             sc.set_attr("stackAxis", "h".into());
             // [re:3c0f5e]: the slots scroll sideways.
             sc.set_attr("scrollAxes", "h".into());
+            // As the original: six slots, each an effect panel or an
+            // empty slot with its own Add button.
+            let empty_at = |slot: usize, x: i32| {
+                self.empty_tpl.clone().map(|mut empty| {
+                    let w = empty.rect.w;
+                    empty.set_rect(Rect::new(x, 0, w, h));
+                    empty.set_attr("emptySlot", slot.to_string());
+                    empty
+                })
+            };
+            let mut next = 0;
             for (slot, kind, node) in fx {
+                while next < *slot && next < SLOTS {
+                    if let Some(empty) = empty_at(next, x) {
+                        x += empty.rect.w;
+                        sc.children.push(empty);
+                    }
+                    next += 1;
+                }
+                next = next.max(slot + 1);
                 let Some(mut panel) = self.panel_tpl.clone() else { continue };
                 panel.display_name = title(*kind, node);
                 panel.set_attr("fxSlot", slot.to_string());
@@ -535,10 +557,12 @@ impl FxPanel {
                 x += w;
                 sc.children.push(panel);
             }
-            if let Some(mut empty) = self.empty_tpl.clone() {
-                let w = empty.rect.w;
-                empty.set_rect(Rect::new(x, 0, w, h));
-                sc.children.push(empty);
+            while next < SLOTS {
+                if let Some(empty) = empty_at(next, x) {
+                    x += empty.rect.w;
+                    sc.children.push(empty);
+                }
+                next += 1;
             }
             dreist_gui::scroll::place(sc);
         }
@@ -642,6 +666,37 @@ impl FxPanel {
                 }
             });
         });
+    }
+
+    /// The shown chain's index (`[engine, pad, layer]`, as the engine's
+    /// live values address it).
+    pub(crate) fn live_index(&self) -> Option<[i8; 3]> {
+        self.built.as_ref().map(|(t, _)| t.index().map(|v| v as i8))
+    }
+
+    /// [re:55a64c]: each effect card's knobs show the chain's live values
+    /// (the base value before anything played). Returns the moved marks.
+    pub(crate) fn live_marks(&self, app: &mut App, live: &dreist_engine::livemod::LiveSnapshot) -> Vec<Vec<usize>> {
+        if live.view.fx.is_none() || live.view.fx != self.live_index() {
+            return Vec::new();
+        }
+        let mut slot = None;
+        let host = self.host.clone();
+        // Cards come before their controls in the walk.
+        crate::model::mark_under(app, &host, &mut |c| {
+            if let Some(s) = c.attr("fxSlot").and_then(|v| v.parse::<usize>().ok()) {
+                slot = Some(s);
+                return None;
+            }
+            let vals = live.fx.get(slot?)?;
+            let k = match c.name.as_str() {
+                "MixKnob" => 12,
+                "OutputKnob" => 13,
+                "TrimKnob" => 14,
+                n => n.strip_prefix("Control")?.parse::<usize>().ok()?.checked_sub(1)?,
+            };
+            vals.get(k).map(|v| (*v, true))
+        })
     }
 
     /// The shown chain's index and, per effect card with a gain-reduction
@@ -762,6 +817,11 @@ impl FxPanel {
                 Some(new_effect(&self.resources, kind).f32(&key).unwrap_or(0.5).clamp(0.0, 1.0))
             }
         }
+    }
+
+    /// The slot of the empty slot panel holding `path`.
+    fn empty_slot(&self, app: &App, path: &[usize]) -> Option<usize> {
+        (self.host.len()..=path.len()).rev().find_map(|n| app.ctrl(&path[..n])?.attr("emptySlot")?.parse().ok())
     }
 
     fn slot_of(&self, app: &App, path: &[usize]) -> Option<(usize, usize)> {
@@ -1022,7 +1082,8 @@ impl FxPanel {
                 let Some(c) = app.ctrl(path) else { return false };
                 let paste = dreist_gui::menu::item("Paste", effect_clipboard().is_some());
                 if name == "AddButton" && c.class == "CtrlButton" {
-                    self.open_menu(app, path, None, vec![(paste, Action::EffectPaste)]);
+                    let slot = self.empty_slot(app, path);
+                    self.open_menu(app, path, slot, vec![(paste, Action::EffectPaste)]);
                     return true;
                 }
                 let interactive = matches!(c.class.as_str(), "CtrlButton" | "CtrlKnob" | "CtrlPopupButton" | "CtrlTransmodKnob" | "CtrlPolyPlot");
@@ -1063,7 +1124,8 @@ impl FxPanel {
                 return true;
             }
             UiEvent::Clicked { path, name, .. } if path.starts_with(&self.host) && name == "AddButton" => {
-                self.open_menu(app, path, None, Self::categories());
+                let slot = self.empty_slot(app, path);
+                self.open_menu(app, path, slot, Self::categories());
                 return true;
             }
             UiEvent::Clicked { path, name, .. } if matches!(name.as_str(), "EffectTypeCombo" | "LastPresetButton" | "NextPresetButton") => {

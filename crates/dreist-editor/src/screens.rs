@@ -11,6 +11,9 @@ use dreist_testkit::{Golden, fnv_bytes};
 
 /// The demo project's editor (`None` without the factory content).
 pub fn editor() -> Option<Editor> {
+    // The browser's Drives list as on a Mac with only its system volume
+    // mounted, whatever this machine has mounted.
+    crate::browser::pin_drives(vec![("Macintosh HD".into(), "/".into())]);
     let p = std::path::PathBuf::from(std::env::var("HOME").ok()?).join(dreist_formats::legacy::CONTENT_DIR).join(dreist_formats::legacy::DEMO_FACTORY).join("Presets/Hollow.geist");
     let doc = dreist_formats::Project::load(&p).ok()?.raw;
     let mut model = Model::new(doc);

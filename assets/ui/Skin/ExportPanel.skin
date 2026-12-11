@@ -9,9 +9,9 @@
                 <CtrlLabel name="CtrlLabel" rect="0, 44, 200, 20" id="100002" style="DialogPanelRightLabelStyle" text="Song" />
             </CtrlLayoutBox>
             <CtrlButtonGroup name="SourceButtonGroup" rect="225, 8, 20, 64" ARLeft="FNear 225.0000" ARTop="Center 0.0000" id="100000" intBottomSpacing="0" intLeftSpacing="0" intRightSpacing="0" intTopSpacing="0">
-                <CtrlButton name="CtrlButton" rect="0, 0, 20, 20" id="100001" style="DefaultCheckboxButtonStyle" />
-                <CtrlButton name="CtrlButton" rect="0, 22, 20, 20" id="100001" style="DefaultCheckboxButtonStyle" />
-                <CtrlButton name="CtrlButton" rect="0, 44, 20, 20" id="100001" style="DefaultCheckboxButtonStyle" />
+                <CtrlButton name="CtrlButton" rect="0, 0, 20, 20" id="100001" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
+                <CtrlButton name="CtrlButton" rect="0, 22, 20, 20" id="100001" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
+                <CtrlButton name="CtrlButton" rect="0, 44, 20, 20" id="100001" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
             </CtrlButtonGroup>
         </CtrlPanel>
         <CtrlLabel name="CtrlLabel" rect="10, 100, 78, 15" id="100002" style="DialogPanelLeftLabelStyle" text="Files" />
@@ -22,9 +22,9 @@
                 <CtrlLabel name="CtrlLabel" rect="0, 44, 200, 20" id="100002" style="DialogPanelRightLabelStyle" text="All assigned outputs (multiple files)" />
             </CtrlLayoutBox>
             <CtrlButtonGroup name="OutputTypeButtonGroup" rect="225, 8, 20, 64" ARLeft="FNear 225.0000" ARTop="Center 0.0000" id="100000" intBottomSpacing="0" intLeftSpacing="0" intRightSpacing="0" intTopSpacing="0">
-                <CtrlButton name="CtrlButton" rect="0, 0, 20, 20" id="100001" style="DefaultCheckboxButtonStyle" />
-                <CtrlButton name="CtrlButton" rect="0, 22, 20, 20" id="100001" style="DefaultCheckboxButtonStyle" />
-                <CtrlButton name="CtrlButton" rect="0, 44, 20, 20" id="100001" style="DefaultCheckboxButtonStyle" />
+                <CtrlButton name="CtrlButton" rect="0, 0, 20, 20" id="100001" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
+                <CtrlButton name="CtrlButton" rect="0, 22, 20, 20" id="100001" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
+                <CtrlButton name="CtrlButton" rect="0, 44, 20, 20" id="100001" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
             </CtrlButtonGroup>
             <CtrlPopupButton name="SingleOutputComboBox" rect="255, 30, 165, 20" ARLeft="FNear 255.0000" id="100004" style="DefaultPopupButtonStyle" />
         </CtrlPanel>

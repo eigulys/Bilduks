@@ -7,7 +7,7 @@
             <CtrlPanel name="Option3" rect="0, 60, 296, 28" ARLeft="FNear 0.0000" ARRight="FNear 0.0000" overloadClass="BrowserSearchPaneOptionItem" style="InvisibleStyle" />
         </CtrlLayoutBox>
         <CtrlLabeller rect="5, 100, 120, 20" ARLeft="FNear 5.0000" ARTop="FFar 25.0000" ARBottom="FFar 20.0000" enumTextPosition="Right">
-            <CtrlButton name="MatchAllButton" rect="0, 0, 20, 20" ARTop="FNear 0.0000" ARBottom="FNear 0.0000" displayName="Match all options" id="100005" style="DefaultCheckboxButtonStyle" />
+            <CtrlButton name="MatchAllButton" rect="0, 0, 20, 20" ARTop="FNear 0.0000" ARBottom="FNear 0.0000" displayName="Match all options" id="100005" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
         </CtrlLabeller>
         <CtrlProgressBar name="ProgressBar" rect="120, 100, 120, 20" ARLeft="FNear 120.0000" ARRight="FNear 60.0000" ARTop="FNear 100.0000" id="100001" optIsIndeterminate="true" style="BrowserSpinnerStyle" zorder="50" />
         <CtrlButton name="DoSearchButton" rect="245, 100, 50, 20" ARLeft="FFar 55.0000" ARRight="FFar 50.0000" ARTop="FFar 25.0000" ARBottom="FFar 20.0000" id="100003" optIsMomentary="true" style="DefaultButtonStyle" text="Search" />

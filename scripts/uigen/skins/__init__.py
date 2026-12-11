@@ -23,6 +23,10 @@ class N:
         self.rect = tuple(int(round(v)) for v in rect)
         self.pin = pin
         self.kids = list(kids)
+        # Check boxes draw their tick through the check-box renderer, as
+        # every check box of the shipped skins does.
+        if attrs.get("style") == "DefaultCheckboxButtonStyle":
+            attrs.setdefault("renderer", "CheckBoxButtonRenderer")
         self.attrs = attrs
 
     def add(self, *kids):

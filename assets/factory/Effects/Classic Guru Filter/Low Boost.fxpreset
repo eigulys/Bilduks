@@ -1,5 +1,5 @@
 <root>
     <Effect name="Effect" version="2" EffectType="Classic Guru Filter" Mix="1" Parameter0="1" Parameter1="0.1099999994039536" Parameter2="0.7649999856948853">
-        <VFixedString_260 name="PresetName" string="C:\Users\lawrence_fx\Documents\FXpansion\Geist2\Effects\Classic Guru Filter\Low Boost.fxpreset" />
+        <VFixedString_260 name="PresetName" string="Low Boost" />
     </Effect>
 </root>

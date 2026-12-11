@@ -2,13 +2,13 @@
 <root>
     <CtrlPanel name="CtrlPanel" rect="0, 0, 870, 740" ARLeft="FNear 0.0000" ARRight="FNear 0.0000" ARTop="FNear 0.0000" ARBottom="FNear 0.0000" style="BasicPanelStyle">
         <CtrlLabeller name="Controls" rect="0, 0, 870, 45" ARLeft="FNear 0.0000" ARRight="FNear 0.0000" ARTop="FNear 0.0000" enumTextPosition="Below" style="SmallControlLabellerStyle">
-            <CtrlButtonGroup name="ToolsButton" rect="10, 8, 86, 20" displayName="Tools..." intBottomSpacing="0" intIntraSpacing="1" intLeftSpacing="0" intRightSpacing="0" intTopSpacing="0" optIsVertical="false">
+            <CtrlButtonGroup name="ToolsButton" rect="10, 8, 86, 20" displayName="Tools..." intBottomSpacing="0" intIntraSpacing="1" intLeftSpacing="0" intRightSpacing="0" intTopSpacing="0" optIsVertical="false" style="InvisibleStyle">
                 <CtrlButton rect="0, 0, 20, 20" displayName="Insert tool (Alt-click deletes the slice point to the left)" style="ExExLargeIconRadioButtonLeft" text="" />
                 <CtrlButton rect="21, 0, 20, 20" displayName="Delete tool (Alt-click inserts a slice point)" style="ExExLargeIconRadioButtonCenter" text="" />
                 <CtrlButton rect="42, 0, 20, 20" displayName="Lock tool: click in a slice to lock its point" style="ExExLargeIconRadioButtonCenter" text="" />
                 <CtrlButton rect="63, 0, 20, 20" displayName="Drag tool: drag a slice onto a pad (Alt adds a layer)" style="ExExLargeIconRadioButtonRight" text="" />
             </CtrlButtonGroup>
-            <CtrlButton name="AutoDetect" rect="118, 8, 20, 20" displayName="Auto" style="DefaultCheckboxButtonStyle" />
+            <CtrlButton name="AutoDetect" rect="118, 8, 20, 20" displayName="Auto" renderer="CheckBoxButtonRenderer" style="DefaultCheckboxButtonStyle" />
             <CtrlTextBox name="BPMBox" rect="142, 8, 50, 20" displayName="BPM" id="100014" style="DefaultEditBoxStyle" />
             <CtrlTextBox name="BarsBox" rect="195, 8, 50, 20" displayName="Bars" id="100015" style="DefaultEditBoxStyle" />
             <CtrlTextBox name="BeatsBox" rect="248, 8, 50, 20" displayName="Beats" id="100016" style="DefaultEditBoxStyle" />

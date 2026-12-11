@@ -52,8 +52,10 @@ pub enum Extract {
 struct Audio {
     /// The file, shared with the preview voice.
     data: std::sync::Arc<dreist_dsp::voice::SampleData>,
-    /// (min, max) per `BUCKET` frames.
+    /// (min, max) per `BUCKET` frames, both channels (the zoom overview).
     buckets: Vec<(f32, f32)>,
+    /// (min, max) per `BUCKET` frames of each channel (the lanes).
+    lanes: Vec<Vec<(f32, f32)>>,
 }
 
 /// Slide animation tags.
@@ -69,7 +71,7 @@ pub struct Slicer {
     shown: bool,
     closing: bool,
     pub open: bool,
-    file: Option<PathBuf>,
+    pub(crate) file: Option<PathBuf>,
     audio: Option<Audio>,
     /// All analysed slices (the `.gsa` / detector output).
     pub(crate) analysis: SliceFile,
@@ -96,6 +98,8 @@ pub struct Slicer {
     pub pattern: SlicedPattern,
     /// PreviewWave / LoopPreview button states.
     previewing: bool,
+    /// The preview voice's frame while it plays this file ([re:34a990]).
+    pub(crate) play: Option<u32>,
     loop_preview: bool,
     /// A REX file: its own slices and tempo (Sensitivity and BPM disabled,
     /// [re:4cb63d] / meta data from the file
@@ -202,6 +206,7 @@ impl Slicer {
             extracted: false,
             pattern: SlicedPattern { steps: 16, hits: Vec::new() },
             previewing: false,
+            play: None,
             loop_preview: false,
             rex: false,
             auto_load: false,
@@ -263,6 +268,8 @@ impl Slicer {
         if n == 0 {
             return false;
         }
+        let peaks = |ch: &[f32]| ch.chunks(BUCKET).map(|c| c.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &x| (lo.min(x), hi.max(x)))).collect::<Vec<_>>();
+        let lanes: Vec<Vec<(f32, f32)>> = std::iter::once(peaks(&data.left)).chain(data.right.as_deref().map(peaks)).collect();
         let buckets = (0..n.div_ceil(BUCKET))
             .map(|b| {
                 let s = &data.left[b * BUCKET..((b + 1) * BUCKET).min(n)];
@@ -276,7 +283,6 @@ impl Slicer {
                 (lo, hi)
             })
             .collect();
-        let gsa = file.with_extension("gsa");
         let mut analysis = match &rex_c {
             Some(c) => {
                 let mut a = SliceFile::new(n as u32);
@@ -287,7 +293,7 @@ impl Slicer {
             }
             // No `.gsa` ([re:3df5f2]): a fresh analysis whose tempo, bars and
             // beats are guessed from the length or the file name.
-            None => SliceFile::load(&gsa).unwrap_or_else(|| {
+            None => SliceFile::load_for(file).unwrap_or_else(|| {
                 let mut a = SliceFile::analyze(&data.left, data.right.as_deref());
                 (a.bpm, a.bars, a.beats, _) = dreist_engine::engine::guess_key_data(n as u32, data.sample_rate, Some(file));
                 a
@@ -297,13 +303,20 @@ impl Slicer {
         if analysis.end == 0 || analysis.end as usize > n {
             analysis.end = n as u32;
         }
-        self.audio = Some(Audio { data: std::sync::Arc::new(data), buckets });
+        self.audio = Some(Audio { data: std::sync::Arc::new(data), buckets, lanes });
         self.analysis = analysis;
         self.file = Some(file.to_path_buf());
         self.view = (0, n as u32);
         self.selected = None;
-        self.snapshot = Some(model.doc.clone());
-        self.extracted = false;
+        // Another file while open ([re:34bd50]): Cancel still goes back to
+        // the document from before the slicer opened, and the panel's
+        // preview button goes off.
+        // An extraction from the file before stays one Cancel undoes.
+        if !self.open || self.snapshot.is_none() {
+            self.snapshot = Some(model.doc.clone());
+            self.extracted = false;
+        }
+        self.previewing = false;
         self.open = true;
         self.undo.clear();
         self.redo.clear();
@@ -317,8 +330,26 @@ impl Slicer {
         true
     }
 
+    /// The panel's PreviewWave button is on.
+    pub fn previewing(&self) -> bool {
+        self.previewing
+    }
+
     fn region(&self) -> (u32, u32) {
         (self.analysis.start, self.analysis.end)
+    }
+
+    /// A slice is drawn (and can be picked) only between the Start and End
+    /// markers, ends included ([re:b13346]).
+    fn in_region(&self, sl: &SlicePoint) -> bool {
+        let (r0, r1) = self.region();
+        !sl.deleted && sl.start >= r0 && sl.start <= r1
+    }
+
+    /// The shown part of the file (first frame, end frame).
+    #[cfg(test)]
+    pub fn view(&self) -> (u32, u32) {
+        self.view
     }
 
     /// Zoom slider thumb (x, width) in a track `tw` wide: start and size as
@@ -338,6 +369,23 @@ impl Slicer {
     /// size = max(width / w, minimum).
     fn set_zoom_from_thumb(&mut self, x: f32, w: f32, tw: f32) {
         self.view = zoom_view(x, w, tw, self.frames(), self.min_zoom_proportion());
+    }
+
+    /// Zoom by `factor` (2 in, 0.5 out) about `anchor`, a place in the
+    /// file as a fraction ([re:5b0e7c]): the new size is the old one over
+    /// the factor, at least one frame per pixel of the zoom slider `tw`
+    /// wide, and the start moves by the size change times the anchor.
+    fn zoom_about(&mut self, factor: f32, anchor: f32, tw: f32) {
+        let n = self.frames().max(1) as f32;
+        let (a, b) = self.view;
+        let (start, size) = (a as f32 / n, b.saturating_sub(a) as f32 / n);
+        let new = (size / factor).max(tw / n);
+        let start = start + (size - new) * anchor;
+        // The slider keeps the size within its minimum and the file, and the
+        // start within the file ([re:5b0e7c]).
+        let new = new.clamp(self.min_zoom_proportion(), 1.0);
+        let start = start.clamp(0.0, 1.0 - new);
+        self.view = zoom_view(start * tw, new * tw, tw, self.frames(), self.min_zoom_proportion());
     }
 
     fn frames(&self) -> u32 {
@@ -429,7 +477,7 @@ impl Slicer {
         if self.auto_load && self.tool == 3 {
             self.tool = 0;
         }
-        let (mode, tool, auto, multi, auto_load) = (self.mode, self.tool, self.auto_tempo, self.multi_layer, self.auto_load);
+        let (mode, tool, auto, multi, auto_load, previewing) = (self.mode, self.tool, self.auto_tempo, self.multi_layer, self.auto_load, self.previewing);
         let (sens, bpm, bars, beats, rex) = (self.sensitivity, self.analysis.bpm, self.analysis.bars, self.analysis.beats, self.rex);
         let Some(o) = app.ctrl_mut(&op) else { return };
         o.visible = open;
@@ -446,6 +494,7 @@ impl Slicer {
             }
             "BothButton" | "AudioButton" | "PatternButton" => c.visible = !auto_load,
             "AutoDetect" => c.on = auto,
+            "PreviewWave" => c.on = previewing,
             "SliceMode" => c.text = MODES[mode].into(),
             "Sensitivity" => {
                 c.visible = mode == 0;
@@ -462,8 +511,8 @@ impl Slicer {
                 c.enabled = true;
                 c.text = format!("{bpm:.2}");
             }
-            "BarsBox" if !editing => c.text = format!("{bars}"),
-            "BeatsBox" if !editing => c.text = format!("{beats}"),
+            "BarsBox" if !editing => c.text = format!("{bars:.2}"),
+            "BeatsBox" if !editing => c.text = format!("{beats:.2}"),
             _ => {}
         });
     }
@@ -483,7 +532,7 @@ impl Slicer {
         self.open && self.overlay.as_ref().is_some_and(|o| path.starts_with(o))
     }
 
-    fn rebuild(model: &Model, out: &mut Vec<Command>) {
+    fn rebuild(model: &mut Model, out: &mut Vec<Command>) {
         out.push(model.rebuild_command());
     }
 
@@ -522,6 +571,24 @@ impl Slicer {
         (a as f64 + (x.max(0.0) / w.max(1.0)) as f64 * (b - a) as f64) as u32
     }
 
+    /// Whether the preview voice's sample at `ptr` is this file: the
+    /// slicer's own audio, or the browser's preview of the same file.
+    pub fn plays(&self, ptr: usize, browser: Option<&(usize, PathBuf)>) -> bool {
+        self.open && (self.audio.as_ref().is_some_and(|a| std::sync::Arc::as_ptr(&a.data) as usize == ptr) || browser.is_some_and(|(p, f)| *p == ptr && self.file.as_ref() == Some(f)))
+    }
+
+    /// Move the play position ([re:3cdd80]); the strips to repaint around
+    /// the old and new positions (absolute), none when it did not move.
+    pub fn set_play(&mut self, app: &App, frame: Option<u32>) -> Vec<Rect> {
+        if self.play == frame {
+            return Vec::new();
+        }
+        let old = std::mem::replace(&mut self.play, frame);
+        let Some(path) = self.overlay.as_ref().and_then(|o| app.ctrl(o).and_then(|c| by_overload(c, "SliceWaveEditor")).map(|p| [o.clone(), p].concat())) else { return Vec::new() };
+        let r = app.abs_rect(&path);
+        [old, frame].into_iter().flatten().map(|f| self.x_of(f, r.w as f32).round() as i32).filter(|&x| (0..=r.w).contains(&x)).map(|x| Rect::new(r.x + x - 2, r.y, 5, r.h)).collect()
+    }
+
     fn x_of(&self, frame: u32, w: f32) -> f32 {
         self.x_of_f(frame as f64, w)
     }
@@ -558,7 +625,14 @@ impl Slicer {
 
     /// Slice whose marker is within 4 px of x.
     fn marker_at(&self, x: f32, w: f32) -> Option<usize> {
-        self.slices.iter().enumerate().filter(|(_, s)| !s.deleted).map(|(i, s)| (i, (self.x_of(s.start, w) - x).abs())).filter(|(_, d)| *d <= 4.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
+        self.slices
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| self.in_region(s))
+            .map(|(i, s)| (i, (self.x_of(s.start, w) - x).abs()))
+            .filter(|(_, d)| *d <= 4.0)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
     }
 
     /// Handle `ev`; a change becomes an undo step, and with Auto load the
@@ -587,8 +661,18 @@ impl Slicer {
                 _ => key,
             };
         }
-        self.flush(model, out);
+        // As in the original, a slider or marker drag only re-slices and
+        // redraws; the pads and the pattern follow on release
+        // ([re:3c6468] [re:741689]).
+        if !app.pressing() {
+            self.flush(model, out);
+        }
         r
+    }
+
+    /// Auto load has changes waiting for the release of a drag.
+    pub fn pending(&self) -> bool {
+        self.open && self.auto_load && self.dirty
     }
 
     /// With Auto load, extract what changed to the pads and the pattern.
@@ -732,10 +816,11 @@ impl Slicer {
                     "DoneButton" => {
                         out.push(crate::command::msg(dreist_engine::binding::id::STOP_PREVIEW, &[], &[]));
                         if let Some(f) = &self.file {
-                            // The analysis is saved next to the audio file.
+                            // The analysis is saved next to the audio file
+                            // (or in the settings folder, as the option says).
                             let mut a = self.analysis.clone();
                             a.slices = self.slices.clone();
-                            let _ = a.save(&f.with_extension("gsa"));
+                            let _ = a.save_for(f);
                         }
                         self.close();
                     }
@@ -1000,6 +1085,29 @@ impl Slicer {
                 self.set_zoom_from_thumb(nx, thw, tw);
                 true
             }
+            // Mouse wheel over the waveform [re:5b0e7c]: zoom in (up) or out
+            // (down) by 2 about the pointer's place in the file; with Shift
+            // (or a sideways scroll) the view scrolls as the zoom slider's
+            // wheel does.
+            UiEvent::Wheel { path, overload, dy, dx } if self.mine(path) && overload == "SliceWaveEditor" => {
+                let Some(zs) = self.overlay.as_ref().and_then(|o| app.ctrl(o).and_then(|c| by_overload(c, "WaveDisplayZoomSlider")).map(|p| [o.clone(), p].concat())) else { return false };
+                let tw = app.ctrl(&zs).map(|c| c.rect.w as f32).unwrap_or(1.0).max(1.0);
+                if *dx != 0.0 {
+                    let (tx, thw) = self.zoom_thumb(tw);
+                    let nx = (tx + if *dx > 0.0 { 5.0 } else { -5.0 }).clamp(0.0, (tw - thw).max(0.0));
+                    self.set_zoom_from_thumb(nx, thw, tw);
+                } else {
+                    let r = app.abs_rect(path);
+                    let x = app.mouse_pos().0 - r.x as f32;
+                    // The pointer's place in the view: the frame under it
+                    // stays there ([re:5b0e7c] the buttons pass 0.5, the
+                    // view's middle).
+                    let (a, b) = self.view;
+                    let anchor = (self.frame_at(x, r.w as f32) as f32 - a as f32) / b.saturating_sub(a).max(1) as f32;
+                    self.zoom_about(if *dy > 0.0 { 2.0 } else { 0.5 }, anchor, tw);
+                }
+                true
+            }
             UiEvent::Mouse { path, .. } | UiEvent::Wheel { path, .. } => self.mine(path),
             _ => false,
         }
@@ -1115,20 +1223,28 @@ impl Slicer {
                 let Some(a) = &self.audio else { return true };
                 let (v0, v1) = self.view;
                 let top = crate::timeline::WAVE_TOP;
-                let (wh, mid) = (h - top, top + (h - top) / 2.0);
+                let wh = h - top;
                 let per = (v1 - v0) as f32 / w.max(1.0);
-                for px in 0..w as usize {
-                    let f0 = (v0 as f32 + px as f32 * per) as usize;
-                    let f1 = ((v0 as f32 + (px + 1) as f32 * per) as usize).max(f0 + 1).min(a.data.left.len());
-                    let (lo, hi) = if per >= BUCKET as f32 {
-                        a.buckets[f0 / BUCKET..(f1.div_ceil(BUCKET)).min(a.buckets.len())].iter().fold((f32::MAX, f32::MIN), |(l, hh), &(x, y)| (l.min(x), hh.max(y)))
-                    } else {
-                        a.data.left[f0.min(a.data.left.len() - 1)..f1.max(f0.min(a.data.left.len() - 1) + 1)].iter().fold((f32::MAX, f32::MIN), |(l, hh), &x| (l.min(x), hh.max(x)))
-                    };
-                    if lo <= hi {
-                        let half = wh / 2.0 * 0.95;
-                        let (y0, y1) = (mid - hi * half, mid - lo * half);
-                        p.fill_rect(RectF::new(px as f32, y0, 1.0, (y1 - y0).max(1.0)), wave);
+                // One lane per channel, left above right, each the waveform
+                // height over the channel count (integer division, no gap;
+                // [re:3ce5a0], [re:3ce420], [re:36cf20]).
+                let chans: Vec<(&[f32], &[(f32, f32)])> = std::iter::once(&a.data.left[..]).chain(a.data.right.as_deref()).zip(a.lanes.iter().map(|l| &l[..])).collect();
+                let lane_h = if chans.len() > 1 { ((wh as i32) / chans.len() as i32) as f32 } else { wh };
+                for (k, (frames, peaks)) in chans.iter().enumerate() {
+                    let mid = top + k as f32 * lane_h + lane_h / 2.0;
+                    let half = lane_h / 2.0 * 0.95;
+                    for px in 0..w as usize {
+                        let f0 = (v0 as f32 + px as f32 * per) as usize;
+                        let f1 = ((v0 as f32 + (px + 1) as f32 * per) as usize).max(f0 + 1).min(frames.len());
+                        let (lo, hi) = if per >= BUCKET as f32 {
+                            peaks[f0 / BUCKET..(f1.div_ceil(BUCKET)).min(peaks.len())].iter().fold((f32::MAX, f32::MIN), |(l, hh), &(x, y)| (l.min(x), hh.max(y)))
+                        } else {
+                            frames[f0.min(frames.len() - 1)..f1.max(f0.min(frames.len() - 1) + 1)].iter().fold((f32::MAX, f32::MIN), |(l, hh), &x| (l.min(x), hh.max(x)))
+                        };
+                        if lo <= hi {
+                            let (y0, y1) = (mid - hi * half, mid - lo * half);
+                            p.fill_rect(RectF::new(px as f32, y0, 1.0, (y1 - y0).max(1.0)), wave);
+                        }
                     }
                 }
                 // Selected slice region.
@@ -1161,21 +1277,53 @@ impl Slicer {
                     p.fill_ellipse(RectF::new(x - 6.0, st, 12.0, 12.0), col);
                     p.fill_ellipse(RectF::new(x - 4.0, st + 2.0, 8.0, 8.0), Colour::BLACK);
                 }
+                // The play position while the preview voice plays this file
+                // ([re:3cdd80]).
+                if let Some(f) = self.play.filter(|&f| f >= v0 && f < v1) {
+                    let x = self.x_of(f, w).floor() + 0.5;
+                    p.line(x, top, x, h, s.colour("WaveDisplayStyle", "colPlaybackMarker", Colour::WHITE), 1.0);
+                }
                 let line = s.colour("WaveDisplayStyle", "colBorder", Colour::rgba(40, 40, 40, 255));
+                let outline = Colour::rgba(100, 100, 100, 255);
+                // The heads of unselected, unlocked slices go in one fill and
+                // one outline path: a long sample has hundreds, and a path
+                // each made every repaint (a Sensitivity drag) slow.
+                let (mut fills, mut outlines) = (dreist_gui::tiny_skia::PathBuilder::new(), dreist_gui::tiny_skia::PathBuilder::new());
+                let tri = |pb: &mut dreist_gui::tiny_skia::PathBuilder, hx: f32, hy: f32| {
+                    pb.move_to(hx, hy);
+                    pb.line_to(hx + 12.0, hy);
+                    pb.line_to(hx + 6.0, hy + 10.0);
+                    pb.close();
+                };
+                let mut on_top = Vec::new();
                 for (i, sl) in self.slices.iter().enumerate() {
-                    if sl.deleted || sl.start < v0 || sl.start >= v1 {
+                    if !self.in_region(sl) || sl.start < v0 || sl.start >= v1 {
                         continue;
                     }
                     let x = self.x_of(sl.start, w).floor() + 0.5;
                     p.line(x, top, x, h, line, 1.0);
-                    let head = if self.selected == Some(i) { YELLOW } else { SLATE };
                     let (hx, hy) = (x - 6.0, top);
-                    if sl.locked {
+                    if sl.locked || self.selected == Some(i) {
+                        on_top.push((i, hx, hy));
+                    } else {
+                        tri(&mut fills, hx, hy);
+                        tri(&mut outlines, hx, hy);
+                    }
+                }
+                if let Some(path) = fills.finish() {
+                    p.fill_path(&path, SLATE);
+                }
+                if let Some(path) = outlines.finish() {
+                    p.stroke_path(&path, outline, 1.0);
+                }
+                for (i, hx, hy) in on_top {
+                    let head = if self.selected == Some(i) { YELLOW } else { SLATE };
+                    if self.slices[i].locked {
                         p.fill_rect(RectF::new(hx + 1.5, hy + 5.0, 9.0, 6.0), head);
                         p.stroke_rect(RectF::new(hx + 3.5, hy + 1.0, 5.0, 5.0), head, 1.0);
                     } else {
                         p.fill_polygon(&[(hx, hy), (hx + 12.0, hy), (hx + 6.0, hy + 10.0)], head);
-                        p.polyline(&[(hx, hy), (hx + 12.0, hy), (hx + 6.0, hy + 10.0), (hx, hy)], Colour::rgba(100, 100, 100, 255), 1.0);
+                        p.polyline(&[(hx, hy), (hx + 12.0, hy), (hx + 6.0, hy + 10.0), (hx, hy)], outline, 1.0);
                     }
                 }
                 true
@@ -1280,6 +1428,11 @@ fn load_region(model: &mut Model, e: usize, p: usize, l: usize, file: &Path, s0:
     true
 }
 
+/// The path (below `c`) of the first control with this overload.
+fn by_overload(c: &Ctrl, overload: &str) -> Option<Vec<usize>> {
+    c.children.iter().enumerate().find_map(|(i, k)| if k.overload == overload { Some(vec![i]) } else { by_overload(k, overload).map(|p| [vec![i], p].concat()) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1318,6 +1471,7 @@ mod tests {
             extracted: false,
             pattern: SlicedPattern { steps: 16, hits: Vec::new() },
             previewing: false,
+            play: None,
             loop_preview: false,
             rex: false,
             auto_load: false,
@@ -1330,6 +1484,20 @@ mod tests {
             region_drag: None,
             drag_slice: None,
         }
+    }
+
+    #[test]
+    fn slices_show_only_between_start_and_end() {
+        let mut s = blank();
+        s.slices = [0u32, 11025, 22050, 33075].iter().map(|&f| SlicePoint::manual(f, false)).collect();
+        s.analysis.start = 11025;
+        s.analysis.end = 22050;
+        let w = 441.0;
+        let shown: Vec<bool> = s.slices.iter().map(|sl| s.in_region(sl)).collect();
+        assert_eq!(shown, [false, true, true, false], "the markers' own frames are inside");
+        assert_eq!(s.marker_at(s.x_of(22050, w), w), Some(2));
+        assert_eq!(s.marker_at(s.x_of(33075, w), w), None, "a slice past End is not picked");
+        assert_eq!(s.marker_at(s.x_of(0, w), w), None, "nor one before Start");
     }
 
     #[test]

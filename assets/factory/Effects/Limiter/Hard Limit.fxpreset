@@ -1,5 +1,5 @@
 <root>
     <Effect name="Effect" version="2" EffectType="Limiter" Mix="1" Parameter0="1" Parameter1="0.5849999785423279" Parameter2="1">
-        <VFixedString_260 name="PresetName" string="C:\Users\lawrence_fx\Documents\FXpansion\Geist2\Effects\Limiter\Hard Limit.fxpreset" />
+        <VFixedString_260 name="PresetName" string="Hard Limit" />
     </Effect>
 </root>

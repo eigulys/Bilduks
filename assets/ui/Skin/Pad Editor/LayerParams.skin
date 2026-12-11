@@ -81,11 +81,11 @@
         <CtrlCollapsePanel name="AEPanel" rect="633, 0, 150, 176" ARTop="FNear 0.0000" ARBottom="FNear 0.0000" displayName="AMP ENVELOPE" iconicTarget="ARLeft" style="CollapsePanelStyle">
             <CtrlPanel rect="149, 0, 1, 164" ARLeft="FFar 1.0000" ARRight="FFar 1.0000" ARTop="FNear 0.0000" ARBottom="FNear 12.0000" style="LightDividerStyle" />
             <CtrlLabeller rect="5, 20, 100, 156" ARTop="FFar 156.0000" ARBottom="FFar 156.0000" enumTextPosition="Below" intTextOffset="2" style="SmallControlLabellerStyle">
-                <CtrlTransmodSlider name="AmpEnvAttack" rect="0, 5, 16, 132" displayName="A" style="TransmodSliderStyle" />
-                <CtrlTransmodSlider name="AmpEnvDecay" rect="20, 5, 16, 132" displayName="D" style="TransmodSliderStyle" />
-                <CtrlTransmodSlider name="AmpEnvHold" rect="40, 5, 16, 132" displayName="H" style="TransmodSliderStyle" />
-                <CtrlTransmodSlider name="AmpEnvSustain" rect="60, 5, 16, 132" displayName="S" style="TransmodSliderStyle" />
-                <CtrlTransmodSlider name="AmpEnvRelease" rect="80, 5, 16, 132" displayName="R" style="TransmodSliderStyle" />
+                <CtrlTransmodSlider name="AmpEnvAttack" rect="0, 5, 16, 132" displayName="A" realModDim="0.3750" style="TransmodSliderStyle" />
+                <CtrlTransmodSlider name="AmpEnvDecay" rect="20, 5, 16, 132" displayName="D" realModDim="0.3750" style="TransmodSliderStyle" />
+                <CtrlTransmodSlider name="AmpEnvHold" rect="40, 5, 16, 132" displayName="H" realModDim="0.3750" style="TransmodSliderStyle" />
+                <CtrlTransmodSlider name="AmpEnvSustain" rect="60, 5, 16, 132" displayName="S" realModDim="0.3750" style="TransmodSliderStyle" />
+                <CtrlTransmodSlider name="AmpEnvRelease" rect="80, 5, 16, 132" displayName="R" realModDim="0.3750" style="TransmodSliderStyle" />
             </CtrlLabeller>
             <CtrlLabeller rect="105, 20, 45, 156" ARTop="FFar 156.0000" ARBottom="FFar 156.0000" enumTextPosition="Below" intTextOffset="-1" style="SmallControlLabellerStyle">
                 <CtrlTransmodKnob name="AmpEnvAttackCurve" rect="4, 6, 36, 36" displayName="A-C" optCentered="true" style="TransmodStyle" />
@@ -96,11 +96,11 @@
         <CtrlCollapsePanel name="FEPanel" rect="789, 0, 150, 176" ARTop="FNear 0.0000" ARBottom="FNear 0.0000" displayName="FREE ENVELOPE" iconicTarget="ARLeft" style="CollapsePanelStyle">
             <CtrlPanel rect="149, 0, 1, 164" ARLeft="FFar 1.0000" ARRight="FFar 1.0000" ARTop="FNear 0.0000" ARBottom="FNear 12.0000" style="LightDividerStyle" />
             <CtrlLabeller rect="5, 20, 100, 156" ARTop="FFar 156.0000" ARBottom="FFar 156.0000" enumTextPosition="Below" intTextOffset="2" style="SmallControlLabellerStyle">
-                <CtrlTransmodSlider name="FreeEnvAttack" rect="0, 5, 16, 132" displayName="A" style="TransmodSliderStyle" />
-                <CtrlTransmodSlider name="FreeEnvDecay" rect="20, 5, 16, 132" displayName="D" style="TransmodSliderStyle" />
-                <CtrlTransmodSlider name="FreeEnvHold" rect="40, 5, 16, 132" displayName="H" style="TransmodSliderStyle" />
-                <CtrlTransmodSlider name="FreeEnvSustain" rect="60, 5, 16, 132" displayName="S" style="TransmodSliderStyle" />
-                <CtrlTransmodSlider name="FreeEnvRelease" rect="80, 5, 16, 132" displayName="R" style="TransmodSliderStyle" />
+                <CtrlTransmodSlider name="FreeEnvAttack" rect="0, 5, 16, 132" displayName="A" realModDim="0.3750" style="TransmodSliderStyle" />
+                <CtrlTransmodSlider name="FreeEnvDecay" rect="20, 5, 16, 132" displayName="D" realModDim="0.3750" style="TransmodSliderStyle" />
+                <CtrlTransmodSlider name="FreeEnvHold" rect="40, 5, 16, 132" displayName="H" realModDim="0.3750" style="TransmodSliderStyle" />
+                <CtrlTransmodSlider name="FreeEnvSustain" rect="60, 5, 16, 132" displayName="S" realModDim="0.3750" style="TransmodSliderStyle" />
+                <CtrlTransmodSlider name="FreeEnvRelease" rect="80, 5, 16, 132" displayName="R" realModDim="0.3750" style="TransmodSliderStyle" />
             </CtrlLabeller>
             <CtrlLabeller rect="105, 20, 45, 156" ARTop="FFar 156.0000" ARBottom="FFar 156.0000" enumTextPosition="Below" intTextOffset="-1" style="SmallControlLabellerStyle">
                 <CtrlTransmodKnob name="FreeEnvAttackCurve" rect="4, 6, 36, 36" displayName="A-C" optCentered="true" style="TransmodStyle" />

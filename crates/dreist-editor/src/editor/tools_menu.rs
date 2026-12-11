@@ -9,7 +9,34 @@ pub(crate) const PERF_OPTION: &str = "ShowPerformance";
 /// plays (Linux; on by default).
 pub(crate) const POWER_OPTION: &str = "HoldPerformanceWhilePlaying";
 
+/// Options key: tooltips that only name or explain a control show (on by
+/// default); off leaves the value tooltips of knobs, sliders, value boxes,
+/// grids and wave displays (#196).
+pub(crate) const HINTS_OPTION: &str = "ShowHints";
+
 impl Editor {
+    /// Hint tooltips show.
+    pub(crate) fn hints_shown(&self) -> bool {
+        self.modals.options.bool(HINTS_OPTION, true)
+    }
+
+    /// Its menu item, checked while on.
+    fn hints_item(&self) -> String {
+        let label = "Show hints";
+        if self.hints_shown() { format!("{}{label}", dreist_gui::menu::CHECK) } else { label.into() }
+    }
+
+    pub(crate) fn toggle_hints(&mut self) {
+        let on = !self.hints_shown();
+        self.modals.options.set(HINTS_OPTION, on);
+        if !cfg!(test) {
+            self.modals.options.save();
+        }
+        if !on {
+            self.app.hide_tooltip();
+        }
+    }
+
     /// The power-profile hold is offered: the Linux standalone.
     fn power_hold_offered(&self) -> bool {
         cfg!(target_os = "linux") && self.devices.host.is_some()
@@ -29,6 +56,24 @@ impl Editor {
         }
         if let Some(h) = &self.devices.host {
             h.power_hold(on);
+        }
+    }
+
+    /// The slice info option's menu item, checked while on.
+    fn slice_info_item(&self) -> String {
+        let label = "Keep slice info in the settings folder";
+        if self.modals.options.bool(options::SLICE_INFO_OPTION, false) { format!("{}{label}", dreist_gui::menu::CHECK) } else { label.into() }
+    }
+
+    /// Slice info (`.gsa`) saved from now on goes to the settings folder's
+    /// `Slice Info` instead of next to the samples, or back; files already
+    /// saved stay where they are and are still read.
+    pub(crate) fn toggle_slice_info(&mut self) {
+        let on = !self.modals.options.bool(options::SLICE_INFO_OPTION, false);
+        self.modals.options.set(options::SLICE_INFO_OPTION, on);
+        if !cfg!(test) {
+            self.modals.options.save();
+            dreist_engine::gsa::configure(options::slice_info_places(&self.modals.options));
         }
     }
 
@@ -83,7 +128,9 @@ impl Editor {
         // [re:4139f8]: the last item is the check for option
         // `SaveSamplesWithChunks`.
         let embed = if project::embed_samples() { format!("{}Save samples with presets", dreist_gui::menu::CHECK) } else { "Save samples with presets".into() };
-        let tools: [&str; 11] = ["Preferences", "", &reset, "Save as default preset", "Clear default preset", "", "Find missing files...", "", "Export as audio...", "", &embed];
+        let keep = self.slice_info_item();
+        let hints = self.hints_item();
+        let tools: [&str; 13] = ["Preferences", "", &reset, "Save as default preset", "Clear default preset", "", "Find missing files...", "", "Export as audio...", "", &embed, &keep, &hints];
         let perf = if self.perf_shown() { "Hide CPU and memory" } else { "Show CPU and memory" };
         let power = self.power_hold_item();
         let mut help: Vec<&str> = vec!["About", "", "Reset UI size to default", "Reset UI scale to 100%", "Show MIDI Console", perf, "", "Export diagnostics...", "Copy diagnostics"];
@@ -101,15 +148,7 @@ impl Editor {
                 match *index {
                     0 => self.modals.show(&mut self.app, modal::Kind::Preferences),
                     // Reset: the default preset if saved, else a new document.
-                    2 => {
-                        let loaded = default.as_ref().filter(|p| p.is_file()).and_then(|p| crate::app::read_project(p).map(|(raw, _)| (raw, p.clone())));
-                        self.project_path = None;
-                        match loaded {
-                            Some((raw, p)) => self.open_document(raw, Some(dreist_formats::model::samples_dir(&p)), None),
-                            None => self.open_document(project::new_document(), None, None),
-                        }
-                        self.outbox.push(self.model.rebuild_command());
-                    }
+                    2 => self.reset_document(),
                     3 => {
                         if let Some(p) = default {
                             if let Some(d) = p.parent() {
@@ -133,6 +172,8 @@ impl Editor {
                         o.set("SaveSamplesWithChunks", !project::embed_samples());
                         o.save();
                     }
+                    11 => self.toggle_slice_info(),
+                    12 => self.toggle_hints(),
                     _ => {}
                 }
                 true

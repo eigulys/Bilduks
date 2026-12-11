@@ -116,7 +116,7 @@ pub fn native_dialogs() -> crate::DialogFn {
             rfd::FileDialog::new().set_title("Please choose a location to export to").set_directory(start_dir(desktop)).pick_folder()
         }
         crate::Dialog::ChooseDocuments(start) => rfd::FileDialog::new().set_title(crate::modal::DOCS_BROWSE_TITLE).set_directory(start_dir(start)).pick_folder(),
-        crate::Dialog::LocateFile => rfd::FileDialog::new().add_filter("Audio", &["wav", "aif", "aiff"]).pick_file(),
+        crate::Dialog::LocateFile => rfd::FileDialog::new().add_filter("Audio", &dreist_engine::audio::EXTENSIONS).pick_file(),
         crate::Dialog::SaveSwingTemplate => {
             let mut d = rfd::FileDialog::new().set_title("Please select the location to save to").add_filter("Swing template files", &["swingtemplate"]).set_file_name("Groove.swingtemplate");
             if let Some(u) = crate::swing::user_dir() {
