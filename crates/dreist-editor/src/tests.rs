@@ -3898,6 +3898,95 @@ fn selection_drags_move_and_alt_copies() {
     assert_eq!(on(&ed), vec![(0, 0), (0, 2), (1, 1), (1, 3)]);
 }
 
+/// Dragging up or down over a step keeps editing its Drag Edits value after
+/// the pointer leaves the row: the value follows the pointer over the whole
+/// range instead of stopping a few pixels in.
+#[test]
+fn drag_edit_value_follows_the_pointer_past_the_row() {
+    use dreist_gui::app::MouseKind;
+    let Some(mut ed) = blank_editor() else { return };
+    let grid = ed.app.root.path_of("PatternGrid").unwrap();
+    let lay = ed.pattern.as_ref().unwrap().layout(&ed.app, &ed.model).unwrap();
+    let e = ed.model.engine;
+    let cur = ed.model.current_pattern(e);
+    let lane = |ed: &Editor, step: usize, l: usize| ed.model.pattern(e, cur).tracks[0].steps[step].lanes[l];
+    let mouse = |ed: &mut Editor, kind: MouseKind, step: usize, y: f32| {
+        let x = lay.step_x(step) + 2.0;
+        ed.handle(&UiEvent::Mouse { path: grid.clone(), overload: "PatternGrid".into(), kind, x, y })
+    };
+    // Velocity (the default Drag Edits lane): 120 px down is 0.6 of the range,
+    // far below the row; the drag keeps it.
+    assert!(120.0 > lay.row_h, "the drag leaves the row (row {} px)", lay.row_h);
+    let y = lay.row_y(0) + 2.0;
+    mouse(&mut ed, MouseKind::Down, 0, y);
+    mouse(&mut ed, MouseKind::Drag, 0, y + 120.0);
+    mouse(&mut ed, MouseKind::Up, 0, y + 120.0);
+    let v = lane(&ed, 0, 0);
+    assert!((v - 0.4).abs() < 0.02, "velocity {v}");
+    // Another lane (lane 5 defaults to 0.5): the same drag reaches it.
+    ed.model.pattern_view[e].drag_lane = 5;
+    let y = lay.row_y(0) + 2.0;
+    mouse(&mut ed, MouseKind::Down, 1, y);
+    mouse(&mut ed, MouseKind::Drag, 1, y + 120.0);
+    mouse(&mut ed, MouseKind::Up, 1, y + 120.0);
+    let v = lane(&ed, 1, 5);
+    assert!((v - 0.0).abs() < 0.02, "lane 5 {v}");
+}
+
+/// Dragging an existing step edits it from its own value, not from the
+/// lane's default.
+#[test]
+fn drag_edit_starts_from_the_steps_value() {
+    use dreist_engine::binding::{Message, id};
+    use dreist_gui::app::MouseKind;
+    let Some(mut ed) = blank_editor() else { return };
+    let grid = ed.app.root.path_of("PatternGrid").unwrap();
+    let lay = ed.pattern.as_ref().unwrap().layout(&ed.app, &ed.model).unwrap();
+    let e = ed.model.engine;
+    let cur = ed.model.current_pattern(e);
+    // A step on at velocity 0.3 (a third of the range).
+    ed.model.apply(&Command::Message(Message::new(id::SET_STEP_ON, &[e as i32, 0, -1, cur as i32, 0, 0], &[0.3, 1.0, 0.0])));
+    assert!((ed.model.pattern(e, cur).tracks[0].steps[0].lanes[0] - 0.3).abs() < 1e-3);
+    let (x, y) = (lay.step_x(0) + 2.0, lay.row_y(0) + 2.0);
+    let mouse = |ed: &mut Editor, kind: MouseKind, y: f32| ed.handle(&UiEvent::Mouse { path: grid.clone(), overload: "PatternGrid".into(), kind, x, y });
+    // 4 px down is 0.02 of the range.
+    mouse(&mut ed, MouseKind::Down, y);
+    mouse(&mut ed, MouseKind::Drag, y + 4.0);
+    mouse(&mut ed, MouseKind::Up, y + 4.0);
+    let v = ed.model.pattern(e, cur).tracks[0].steps[0].lanes[0];
+    assert!((v - 0.28).abs() < 0.02, "velocity {v}");
+}
+
+/// A selection's Drag Edits value drag keeps editing after the pointer
+/// leaves the rows, like a single step's.
+#[test]
+fn selection_value_drag_follows_the_pointer_past_the_row() {
+    use dreist_gui::app::MouseKind;
+    let Some(mut ed) = blank_editor() else { return };
+    let grid = ed.app.root.path_of("PatternGrid").unwrap();
+    let lay = ed.pattern.as_ref().unwrap().layout(&ed.app, &ed.model).unwrap();
+    let e = ed.model.engine;
+    let cur = ed.model.current_pattern(e);
+    let (x, y) = (lay.step_x(2) + 2.0, lay.row_y(0) + 2.0);
+    let mouse = |ed: &mut Editor, kind: MouseKind, y: f32| ed.handle(&UiEvent::Mouse { path: grid.clone(), overload: "PatternGrid".into(), kind, x, y });
+    ed.model.pattern_view[e].drag_lane = 5;
+    // Step 2 on, lane 5 at its default (0.5), and selected.
+    mouse(&mut ed, MouseKind::Down, y);
+    mouse(&mut ed, MouseKind::Up, y);
+    ed.pattern.as_mut().unwrap().selection = [(0usize, 2usize)].into_iter().collect();
+    assert!(120.0 > lay.row_h, "the drag leaves the row (row {} px)", lay.row_h);
+    // Press on the selected step and drag down: 120 px is 0.6 of the range.
+    // Small moves, as a pointer makes them: the drag declares itself a value
+    // drag inside the row and then keeps going past it.
+    mouse(&mut ed, MouseKind::Down, y);
+    for k in 1..=30 {
+        mouse(&mut ed, MouseKind::Drag, y + 4.0 * k as f32);
+    }
+    mouse(&mut ed, MouseKind::Up, y + 120.0);
+    let v = ed.model.pattern(e, cur).tracks[0].steps[2].lanes[5];
+    assert!(v < 0.02, "lane 5 {v}");
+}
+
 #[test]
 fn step_context_menu() {
     use dreist_gui::app::MouseKind;

@@ -57,7 +57,8 @@ pub struct PatternPanel {
     /// A track length marker drag: the track, the marker's x and whether
     /// every track follows (shift / cmd).
     marker_drag: Option<(usize, f32, bool)>,
-    /// Drag Edits value carried between presses (starts at 1).
+    /// Drag Edits value the brush carries (the pressed step's lane value; 1
+    /// until a press sets it).
     brush_value: f32,
     /// The Insert pattern a right click picked while drawing a series
     /// (none: every step on).
@@ -1509,10 +1510,24 @@ impl PatternPanel {
                     return self.graph_edit(app, model, path, *kind, *x, *y - gy, gh, t, l, &lay, out);
                 }
                 let pat = model.pattern(e, cur as usize);
-                let Some((track, step)) = lay.hit(*x, *y) else {
+                // A brush keeps its press track wherever the pointer moves, so
+                // a vertical value drag can travel the whole grid (and past
+                // it) over the full range; the step follows x. A selection
+                // drag edits values only off the rows, so a drag onto another
+                // step or track still moves it. Presses need a real hit.
+                let step_at = (lay.first_step + (*x / lay.step_w).max(0.0) as usize).min(lay.first_step + lay.visible_steps - 1);
+                let stroke = if *kind == MouseKind::Drag { self.brush.map(|b| b.track).or_else(|| self.sel_drag.as_ref().map(|d| d.from.0)) } else { None };
+                let grid_pos = match stroke {
+                    Some(t) if self.brush.is_some() => Some((t, step_at)),
+                    Some(t) => lay.hit(*x, *y).or(Some((t, step_at))),
+                    None => lay.hit(*x, *y),
+                };
+                let Some((track, step)) = grid_pos else {
                     if *kind == MouseKind::Up {
                         self.brush = None;
+                        self.erase = None;
                         self.band = None;
+                        self.sel_drag = None;
                     }
                     return false;
                 };
@@ -1579,8 +1594,14 @@ impl PatternPanel {
                                 self.brush_value = pat.tracks[track].steps[step].lanes[drag_lane];
                             }
                             ctx.note_on(out, track, step, self.brush_value, dur, false);
-                        } else if gated {
-                            self.dur_drag = last_in_duration_chain(&pat, track, step, gated);
+                        } else {
+                            // A drag of a step that is already on edits its
+                            // value from where it is, not from the brush's
+                            // last one.
+                            self.brush_value = pat.tracks[track].steps[step].lanes[drag_lane];
+                            if gated {
+                                self.dur_drag = last_in_duration_chain(&pat, track, step, gated);
+                            }
                         }
                         // The chain-end flag is only set by a press on an on step of a
                         // gated pad and otherwise keeps its value (initially
