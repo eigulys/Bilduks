@@ -4729,7 +4729,7 @@ fn drag_edit_value_follows_the_pointer_past_the_row() {
     // Velocity (the default Drag Edits lane): 120 px down is 0.6 of the range,
     // far below the row; the drag keeps it.
     assert!(120.0 > lay.row_h, "the drag leaves the row (row {} px)", lay.row_h);
-    let y = lay.row_y(0) + 2.0;
+    let y = lay.row_y(lay.row_of(0)) + 2.0;
     mouse(&mut ed, MouseKind::Down, 0, y);
     mouse(&mut ed, MouseKind::Drag, 0, y + 120.0);
     mouse(&mut ed, MouseKind::Up, 0, y + 120.0);
@@ -4737,7 +4737,7 @@ fn drag_edit_value_follows_the_pointer_past_the_row() {
     assert!((v - 0.4).abs() < 0.02, "velocity {v}");
     // Another lane (lane 5 defaults to 0.5): the same drag reaches it.
     ed.model.pattern_view[e].drag_lane = 5;
-    let y = lay.row_y(0) + 2.0;
+    let y = lay.row_y(lay.row_of(0)) + 2.0;
     mouse(&mut ed, MouseKind::Down, 1, y);
     mouse(&mut ed, MouseKind::Drag, 1, y + 120.0);
     mouse(&mut ed, MouseKind::Up, 1, y + 120.0);
@@ -4759,7 +4759,7 @@ fn drag_edit_starts_from_the_steps_value() {
     // A step on at velocity 0.3 (a third of the range).
     ed.model.apply(&Command::Message(Message::new(id::SET_STEP_ON, &[e as i32, 0, -1, cur as i32, 0, 0], &[0.3, 1.0, 0.0])));
     assert!((ed.model.pattern(e, cur).tracks[0].steps[0].lanes[0] - 0.3).abs() < 1e-3);
-    let (x, y) = (lay.step_x(0) + 2.0, lay.row_y(0) + 2.0);
+    let (x, y) = (lay.step_x(0) + 2.0, lay.row_y(lay.row_of(0)) + 2.0);
     let mouse = |ed: &mut Editor, kind: MouseKind, y: f32| ed.handle(&UiEvent::Mouse { path: grid.clone(), overload: "PatternGrid".into(), kind, x, y });
     // 4 px down is 0.02 of the range.
     mouse(&mut ed, MouseKind::Down, y);
@@ -4779,7 +4779,7 @@ fn selection_value_drag_follows_the_pointer_past_the_row() {
     let lay = ed.pattern.as_ref().unwrap().layout(&ed.app, &ed.model).unwrap();
     let e = ed.model.engine;
     let cur = ed.model.current_pattern(e);
-    let (x, y) = (lay.step_x(2) + 2.0, lay.row_y(0) + 2.0);
+    let (x, y) = (lay.step_x(2) + 2.0, lay.row_y(lay.row_of(0)) + 2.0);
     let mouse = |ed: &mut Editor, kind: MouseKind, y: f32| ed.handle(&UiEvent::Mouse { path: grid.clone(), overload: "PatternGrid".into(), kind, x, y });
     ed.model.pattern_view[e].drag_lane = 5;
     // Step 2 on, lane 5 at its default (0.5), and selected.
