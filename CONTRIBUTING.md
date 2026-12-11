@@ -29,6 +29,7 @@ cargo test --workspace
 python3 scripts/uigen/uigen.py --check
 ```
 
+- **Python**: `python3 -m pip install -r scripts/requirements.txt` once, for the generated assets check.
 - **CI**: pull requests into `dev` run `checks` and `linux-build` (builds, tests and bundles on Linux). The release pull request and the release also run `macos`.
 - **Docs only**: a pull request that changes only Markdown skips the build and test jobs. A skipped job counts as passed.
 - **CodeQL**: runs on every pull request into `dev` and `main`.
@@ -51,9 +52,18 @@ DREIST_UI=$PWD/assets/ui DREIST_RESOURCES=$PWD/assets/factory cargo test --manif
 - **Audio path**: does not allocate once warmed up (`realtime.rs`, `fx_realtime.rs`).
 - **Files**: file code returns `Result` and degrades on damaged files.
 
+## Behaviour changes
+
+- **One concern**: a refactor, a behaviour change and a performance change stay in separate pull requests.
+- **Characterise first**: render the project you are changing with the current build (`dreist-render`) and keep that WAV as the reference.
+- **Refactor**: the new build nulls against the kept WAV (`dreist-nulltest`); any difference is a bug.
+- **Intended change**: update the golden or the reference WAV, and say why in the commit.
+- **Layer**: the crate that owns the decision takes the change (`dreist-formats`, then `dreist-dsp` / `dreist-engine`, then the editor, then the plugin); shared behaviour belongs in dreist-commons.
+- **Performance**: record the baseline before touching the code (`--debug --debug-json --play` with `--fail-on-late 0`, `DREIST_GUI_STATS=1` for the editor) and compare on the same machine and load.
+
 ## UI
 
-- **Generated**: everything in `assets/ui` comes from `scripts/uigen/uigen.py` (`skia-python==144.1`, `fonttools==4.68.0`).
+- **Generated**: everything in `assets/ui` comes from `scripts/uigen/uigen.py` (versions in `scripts/requirements.txt`).
 - **Edits**: change the generator, never the generated files. `--check` fails when they are stale.
 - **Look**: layouts, sizes and labels follow the original's skin. Graphics are Dreist's own vector art.
 
