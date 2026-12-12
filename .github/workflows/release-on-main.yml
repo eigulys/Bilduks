@@ -22,6 +22,12 @@ concurrency:
 
 jobs:
   version:
+    # Upstream-only: main moves by release merge commits there, while this
+    # fork pushes its work to main and its commons is a fork commit (not a
+    # dreist-commons release tag), so the release gate below would fail on
+    # every push. Release the fork by hand instead: the Release workflow's
+    # workflow_dispatch with a tag.
+    if: github.repository == 'koeves/dreist'
     runs-on: ubuntu-24.04
     permissions:
       contents: write # the tag
