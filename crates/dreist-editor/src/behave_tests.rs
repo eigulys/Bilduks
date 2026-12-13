@@ -279,3 +279,28 @@ fn filter_algorithm_and_type_menus() {
     pick(&mut ed, &ty, "FilterType", 0);
     assert_eq!(ed.app.ctrl(&ty).unwrap().text, "Positive");
 }
+
+/// The Playback and Choke popups show and store what they picked from the
+/// first program start, on an empty layer too (no layer node saved yet).
+#[test]
+fn playback_and_choke_menus_work_on_a_fresh_editor() {
+    let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(crate::project::new_document())) else { return };
+    ed.sync();
+    let e = ed.model.engine;
+    let (p, l) = (ed.model.pad[e], ed.model.layer[e]);
+    for (name, index, key, want, kind) in [("PlayMode", 3usize, "PlaybackMode", "Looping", id::SET_LAYER_PLAY_MODE), ("Choke", 2, "CutMode", "Pad", id::SET_LAYER_CUT_MODE)] {
+        let path = ed.app.root.path_of(name).unwrap_or_else(|| panic!("{name}"));
+        ed.take_commands();
+        ed.handle(&UiEvent::Clicked { path: path.clone(), name: name.into(), id: 0, on: false });
+        assert!(ed.app.menu.is_some(), "{name} opens its menu");
+        ed.app.menu = None;
+        ed.handle(&UiEvent::MenuSelected { anchor: path.clone(), name: name.into(), index });
+        // The engine gets the pick, and the document (the popup's label)
+        // follows without another control having created the layer first.
+        assert_eq!(values(&mut ed, kind), vec![index as f32], "{name} sent");
+        ed.sync();
+        let stored = ed.model.layer_node(e, p, l).and_then(|n| n.attr(key)).map(str::to_string);
+        assert_eq!(stored.as_deref(), Some(want), "{name} stored");
+        assert_eq!(ed.app.ctrl(&path).unwrap().text, want, "{name} shows the pick");
+    }
+}
