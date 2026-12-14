@@ -437,6 +437,10 @@ impl Editor {
             self.sync();
             self.laid_out = sizes;
         }
+        // FORK(Bilduks): hover cue for silent zone — see FORK_CHANGES.md
+        // Settle the pad-header hover cue with the pointer before drawing
+        // (a hover move the events did not cover still clears it).
+        self.sync_hover();
         if let Some(pp) = &self.pattern {
             pp.begin_frame();
         }
@@ -450,6 +454,14 @@ impl Editor {
         if !self.app.dirty {
             let before = self.app.marks();
             self.invalidate_changes(&before);
+        }
+    }
+
+    /// FORK(Bilduks): hover cue for silent zone — see FORK_CHANGES.md
+    /// Reconcile the pattern panel's pad-header hover cue with the pointer.
+    pub(crate) fn sync_hover(&mut self) {
+        if let Some(p) = &self.pattern {
+            p.sync_hover(&mut self.app);
         }
     }
 
@@ -529,11 +541,31 @@ impl Editor {
                 .unwrap_or(0);
             // The buttons whose outline changed are invalidated there.
             self.transmod.highlight_sources(&mut self.app, mask);
+            // FORK(Bilduks): hover cue for silent zone — see FORK_CHANGES.md
+            // The pointer left an interactive control: settle the pad-header
+            // hover cue on what is under it now.
+            self.sync_hover();
             return;
         }
         // A hover only picks the cursor and leaves the controls as they
         // are, so their marks are taken only once the cursor changed.
         if matches!(ev, UiEvent::Hover { .. }) {
+            // FORK(Bilduks): hover cue for silent zone — see FORK_CHANGES.md
+            // The pad-header silent-zone tint follows every hover event (the
+            // cursor below may be taken by another panel first); its old and
+            // new rows repaint.
+            if let UiEvent::Hover { path, overload, x, .. } = ev {
+                let before = self.pattern.as_ref().and_then(|p| p.hover_cue_rect(&self.app));
+                if let Some(p) = &self.pattern {
+                    p.hover_event(&self.app, path, overload, *x);
+                }
+                let after = self.pattern.as_ref().and_then(|p| p.hover_cue_rect(&self.app));
+                if before != after {
+                    for r in [before, after].into_iter().flatten() {
+                        self.app.invalidate_rect(r);
+                    }
+                }
+            }
             if self.pointer_feedback(ev) {
                 let before = self.app.marks();
                 self.invalidate_changes(&before);

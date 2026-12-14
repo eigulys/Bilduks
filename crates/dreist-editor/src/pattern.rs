@@ -140,6 +140,17 @@ pub struct PatternPanel {
     /// The pad name tab's held preview, while the left button is down in
     /// its active zone: (engine, pad) to release.
     audition: Option<(usize, usize)>,
+    // FORK(Bilduks): hover cue for silent zone — see FORK_CHANGES.md
+    /// The track whose silent selection zone shows the hover tint (hover
+    /// only; `None` over the active zone, the buffer or elsewhere).
+    hover_silent: std::cell::Cell<Option<usize>>,
+    /// The track whose press started in the silent zone: the tint stays on
+    /// it through that drag, capped at its divider, until the release.
+    silent_drag: std::cell::Cell<Option<usize>>,
+    /// A press in the active zone (or the buffer) is being dragged: the cue
+    /// is hover-only, so crossing the silent zone during that drag does not
+    /// tint it.
+    active_drag: std::cell::Cell<bool>,
     splitter: Option<Vec<usize>>,
 }
 
@@ -445,13 +456,16 @@ pub(crate) fn draw_selector(r: &Renderer, p: &mut Painter, c: &Ctrl) {
 /// The pad name tab's silent/velocity divider (`TrackDivider`, a 2 px wide
 /// child of the track row): a crisp 1 px line at the row's
 /// [`AuditionZones::divider`], in `TrackStyle`'s `colDivider`, over the
-/// whole row height. Its rect is the divider the hit test uses.
-pub(crate) fn draw_audition_divider(r: &Renderer, p: &mut Painter, c: &Ctrl) {
+/// whole row height. Its rect is the divider the hit test uses. `lit`
+/// brightens it while the row's silent zone shows the hover cue.
+pub(crate) fn draw_audition_divider(r: &Renderer, p: &mut Painter, c: &Ctrl, lit: bool) {
     let h = c.rect.h as f32;
     if c.rect.w < 1 || h < 3.0 {
         return;
     }
-    let col = r.styles.colour(TRACK_STYLE, "colDivider", Colour::rgba(99, 107, 112, 255)).with_alpha(0.45);
+    // FORK(Bilduks): hover cue for silent zone — see FORK_CHANGES.md
+    let alpha = if lit { DIVIDER_HOVER_ALPHA } else { DIVIDER_ALPHA };
+    let col = r.styles.colour(TRACK_STYLE, "colDivider", Colour::rgba(99, 107, 112, 255)).with_alpha(alpha);
     // A half-pixel offset keeps the 1 px line on a device pixel boundary.
     let x = 0.5;
     p.line(x, 0.0, x, h, col, 1.0);
@@ -676,6 +690,25 @@ pub(crate) const MIN_SILENT_W: f32 = 8.0;
 pub(crate) const AUDITION_BUFFER: f32 = 4.0;
 /// Width of the drawn divider's control (its left edge is the boundary).
 pub(crate) const DIVIDER_W: i32 = 2;
+// FORK(Bilduks): hover cue for silent zone — see FORK_CHANGES.md
+/// Alpha of the silent selection zone's hover tint, in `TrackStyle`'s
+/// `colSelected` (the pattern's selection colour): a faint wash, hover-only.
+pub(crate) const SILENT_HOVER_ALPHA: f32 = 0.14;
+/// Alpha of the divider line at rest and while the silent zone is hovered.
+pub(crate) const DIVIDER_ALPHA: f32 = 0.45;
+pub(crate) const DIVIDER_HOVER_ALPHA: f32 = 0.8;
+// FORK(Bilduks): colour-label row wash — see FORK_CHANGES.md
+/// Alpha of the stored pad colour label over the pattern grid lane.
+pub(crate) const LANE_LABEL_ALPHA: f32 = 0.30;
+/// Alpha of the stored pad colour label over the track header's fill.
+pub(crate) const HEADER_LABEL_ALPHA: f32 = 0.42;
+/// Relative luminance the header wash keeps at least, so `EditorDarkest`
+/// row text and controls keep a contrast ratio above 4.5:1.
+pub(crate) const HEADER_MIN_LUMINANCE: f32 = 0.28;
+/// The label colour's linear-light luminance factor for the washes: it
+/// preserves hue and saturation, deepens bright labels so they stay
+/// visible on the light panel and keeps dark labels readable.
+pub(crate) const LABEL_TONE: f32 = 0.55;
 
 /// The audition zones of a pad header row from the pad-name label's left
 /// edge (`None` when the label is clipped or not drawn) and the `PadLevel`
@@ -716,12 +749,21 @@ fn label_left_x(styles: &dreist_gui::style::StyleSheet, area: &Ctrl) -> Option<f
     }
 }
 
-/// The audition zones of a laid-out pad header `row` (its children placed
-/// at their real rects), from the label layout and the `PadLevel` knob.
-fn row_audition_zones(styles: &dreist_gui::style::StyleSheet, row: &Ctrl) -> Option<AuditionZones> {
+/// The audition zones a pad header row's label layout produces at the
+/// row's size (a probe row, before `TrackDivider` exists).
+fn layout_audition_zones(styles: &dreist_gui::style::StyleSheet, row: &Ctrl) -> Option<AuditionZones> {
     let wheel = row.children.iter().find(|c| c.name == "PadLevel")?.rect.x as f32;
     let label = row.children.iter().find(|c| c.name == "SelectArea").and_then(|c| label_left_x(styles, c));
     Some(audition_zones(label, wheel))
+}
+
+/// The audition zones of a laid-out pad header `row`, read from the very
+/// `TrackDivider` rect the drawing and the hit test use (one boundary
+/// value) and the `PadLevel` knob's left edge.
+fn header_audition_zones(row: &Ctrl) -> Option<AuditionZones> {
+    let divider = row.children.iter().find(|c| c.name == "TrackDivider")?.rect.x as f32;
+    let wheel = row.children.iter().find(|c| c.name == "PadLevel")?.rect.x as f32;
+    Some(AuditionZones { tab_left: 0.0, divider, safety: wheel - AUDITION_BUFFER })
 }
 
 impl GridLayout {
@@ -994,6 +1036,9 @@ impl PatternPanel {
             graph_drag: None,
             rows_sig: String::new(),
             audition: None,
+            hover_silent: std::cell::Cell::new(None),
+            silent_drag: std::cell::Cell::new(None),
+            active_drag: std::cell::Cell::new(false),
             splitter: {
                 // The pattern editor's own splitter (the pads panel has one too).
                 let mut host = &*root;
@@ -1011,6 +1056,21 @@ impl PatternPanel {
     /// chain (unless it is editor-selected), else Multi.
     pub fn hover_cursor(&self, app: &App, model: &Model, path: &[usize], overload: &str, x: f32, y: f32) -> Option<dreist_gui::cursor::Cursor> {
         use dreist_gui::cursor::Cursor;
+        // FORK(Bilduks): hover cue for silent zone — see FORK_CHANGES.md
+        // Pad header rows: the silent selection zone gets the pointer hand,
+        // the active velocity zone the editor's existing horizontal-resize
+        // cursor (the x-mapped interaction; there is no velocity cursor).
+        // The right safety buffer keeps the arrow, as before.
+        if matches!(overload, "TrackHeader" | "TrackDivider" | "TrackSelectArea") {
+            let (_, zones, row_x) = self.header_hover(app, path, overload, x)?;
+            if row_x >= zones.tab_left && row_x < zones.divider {
+                return Some(Cursor::Hand);
+            }
+            if row_x >= zones.divider && row_x <= zones.safety {
+                return Some(Cursor::LeftRight);
+            }
+            return None;
+        }
         if overload != "PatternGrid" || self.grid.as_deref() != Some(path) {
             return None;
         }
@@ -1033,6 +1093,92 @@ impl PatternPanel {
         let on = pat.tracks[track].step(step as u32).on;
         let end = on && last_in_duration_chain(&pat, track, step, true) && !self.selection.contains(&(track, step));
         Some(Cursor::image(if end { "ResizeRightThin" } else { "Multi" }))
+    }
+
+    // FORK(Bilduks): hover cue for silent zone — see FORK_CHANGES.md
+    /// The pad header row under a hover event: its track, its audition zones
+    /// and the pointer's x in the row's coordinates. `x` is local to the
+    /// control at `path`.
+    fn header_hover(&self, app: &App, path: &[usize], overload: &str, x: f32) -> Option<(usize, AuditionZones, f32)> {
+        let rp = self.rows.as_ref()?;
+        let row = app.ctrl(path.get(..rp.len() + 1)?)?;
+        let track = row.attr("track").and_then(|t| t.parse::<usize>().ok())?;
+        let zones = header_audition_zones(row)?;
+        // The label and the divider report x in their own coordinates; the
+        // row reports row x.
+        let row_x = if overload == "TrackHeader" { x } else { x + app.ctrl(path).map_or(0.0, |c| c.rect.x as f32) };
+        Some((track, zones, row_x))
+    }
+
+    /// Update the silent-zone hover cue from a `UiEvent::Hover`: only the
+    /// silent zone `[tab_left, divider)` of a pad header row shows it; any
+    /// other hover clears it.
+    pub(crate) fn hover_event(&self, app: &App, path: &[usize], overload: &str, x: f32) {
+        let silent = if matches!(overload, "TrackHeader" | "TrackDivider" | "TrackSelectArea") {
+            self.header_hover(app, path, overload, x).filter(|&(_, z, row_x)| row_x >= z.tab_left && row_x < z.divider).map(|(track, _, _)| track)
+        } else {
+            None
+        };
+        self.hover_silent.set(silent);
+    }
+
+    /// The track whose silent zone shows the cue: the row hovered in its
+    /// silent zone, or the row whose silent-zone press is still held (the
+    /// tint stays through that drag, even over the active zone).
+    fn silent_cue_track(&self) -> Option<usize> {
+        self.silent_drag.get().or_else(|| self.hover_silent.get())
+    }
+
+    /// The root-coordinate rectangle of the current cue: the row's silent
+    /// zone up to `divider_x` plus the divider line (which brightens).
+    /// `None` when no cue is shown.
+    pub(crate) fn hover_cue_rect(&self, app: &App) -> Option<Rect> {
+        let track = self.silent_cue_track()?;
+        let rp = self.rows.as_ref()?;
+        let rows = app.ctrl(rp)?;
+        let (r, row) = rows.children.iter().enumerate().find(|(_, c)| c.attr("track").and_then(|t| t.parse::<usize>().ok()) == Some(track))?;
+        let divider = row.children.iter().find(|c| c.name == "TrackDivider")?.rect.x;
+        let mut path = rp.clone();
+        path.push(r);
+        let (ox, oy) = app.origin(&path);
+        Some(Rect::new(ox, oy, divider + DIVIDER_W, row.rect.h))
+    }
+
+    /// The silent-zone track under the pointer (root coordinates), for the
+    /// hover cue's reconciliation when no hover event arrived (a move onto
+    /// a control-less area, an open menu, a menu closing).
+    fn pointer_silent_track(&self, app: &App) -> Option<usize> {
+        let rp = self.rows.as_ref()?;
+        let (mx, my) = app.mouse_pos();
+        let hit = app.hit(mx, my);
+        let rest = hit.strip_prefix(rp.as_slice())?;
+        rest.first()?;
+        let row_path = &hit[..rp.len() + 1];
+        let row = app.ctrl(row_path)?;
+        row.attr("trackRow")?;
+        let track = row.attr("track").and_then(|t| t.parse::<usize>().ok())?;
+        let zones = header_audition_zones(row)?;
+        let (ox, oy) = app.origin(row_path);
+        let (x, y) = (mx - ox as f32, my - oy as f32);
+        (x >= 0.0 && y >= 0.0 && x < row.rect.w as f32 && y < row.rect.h as f32 && x >= zones.tab_left && x < zones.divider).then_some(track)
+    }
+
+    /// Reconcile the silent-zone hover cue with the pointer. Called on every
+    /// frame and on hover-target changes, so a move the hover events do not
+    /// cover still clears it; both the old and the new cue rows repaint.
+    pub(crate) fn sync_hover(&self, app: &mut App) {
+        if self.silent_drag.get().is_some() {
+            return;
+        }
+        let before = self.hover_cue_rect(app);
+        let silent = if self.active_drag.get() || app.menu.is_some() { None } else { self.pointer_silent_track(app) };
+        self.hover_silent.set(silent);
+        let after = self.hover_cue_rect(app);
+        if before != after {
+            for r in [before, after].into_iter().flatten() {
+                app.invalidate_rect(r);
+            }
+        }
     }
 
     /// [re:65ed38] → scroll to make the step visible
@@ -1281,7 +1427,7 @@ impl PatternPanel {
         let zones = if rebuild {
             let mut probe = t.clone();
             probe.set_rect(Rect::new(0, 0, w, lay.row_h as i32));
-            row_audition_zones(&app.skin.styles, &probe)
+            layout_audition_zones(&app.skin.styles, &probe)
         } else {
             None
         };
@@ -1290,16 +1436,40 @@ impl PatternPanel {
             self.rows_sig = sig;
             rows.children.clear();
             for r in 0..lay.tracks {
+                let track = lay.track(r);
                 let mut row = t.clone();
                 row.set_rect(Rect::new(0, lay.row_y(r) as i32, w, lay.row_h as i32));
                 row.set_attr("trackRow", r.to_string());
+                // FORK(Bilduks): colour-label row wash — see FORK_CHANGES.md
+                // The stored pad colour label's header wash: a full-row
+                // passive child under the row's controls, the hover cue
+                // and the divider.
+                let mut tint = new_custom("TrackColourTint", "TrackColourTint", w, lay.row_h as i32);
+                tint.anchors = Default::default();
+                tint.zorder = -1;
+                tint.passive = true;
+                tint.set_attr("track", track.to_string());
+                row.children.insert(0, tint);
+                // FORK(Bilduks): hover cue for silent zone — see FORK_CHANGES.md
+                // The cue is a passive child under the row's own controls,
+                // capped at the same rounded divider x as `TrackDivider`.
+                let divider_x = zones.map(|z| z.divider.round() as i32);
+                if let Some(divider_x) = divider_x {
+                    let mut cue = new_custom("TrackSilentTint", "TrackSilentTint", divider_x, lay.row_h as i32);
+                    cue.anchors = Default::default();
+                    cue.zorder = 0;
+                    cue.passive = true;
+                    cue.set_attr("track", track.to_string());
+                    row.children.insert(0, cue);
+                }
                 // The divider is a child, so it draws over the row's own
                 // fill; its rect is the boundary both drawing and the hit
                 // test use.
-                if let Some(z) = zones {
+                if let Some(divider_x) = divider_x {
                     let mut divider = new_custom("TrackDivider", "TrackDivider", DIVIDER_W, lay.row_h as i32);
                     divider.anchors = Default::default();
-                    divider.rect.x = z.divider.round() as i32;
+                    divider.rect.x = divider_x;
+                    divider.set_attr("track", track.to_string());
                     // Above the row's other controls (`AutomateButton`'s
                     // rect reaches past the divider): the divider keeps its
                     // own click.
@@ -1351,6 +1521,10 @@ impl PatternPanel {
                     "MuteButton" => c.on = td.is_some_and(|t| t.mute),
                     "SoloButton" => c.on = td.is_some_and(|t| t.solo),
                     "PadLevel" => c.value = gains[r],
+                    // FORK(Bilduks): colour-label row wash — see FORK_CHANGES.md
+                    // The row's track follows vertical scrolling without a
+                    // rebuild; the wash reads the colour of that track's pad.
+                    "TrackColourTint" => c.set_attr("track", track.to_string()),
                     _ => {}
                 }
             }
@@ -1381,15 +1555,13 @@ impl PatternPanel {
     /// Pad Grid's `e_playSound` / `e_stopSound` lifecycle). The zones
     /// come from the row's `TrackDivider` and `PadLevel` children, the same
     /// rects the drawing uses; `x` is local to the control at `path`.
-    fn audition_event(&mut self, app: &App, model: &mut Model, path: &[usize], overload: &str, kind: MouseKind, x: f32, out: &mut Vec<Command>) -> bool {
+    fn audition_event(&mut self, app: &App, model: &mut Model, path: &[usize], overload: &str, kind: MouseKind, x: f32, y: f32, out: &mut Vec<Command>) -> bool {
         let Some(rp) = self.rows.as_ref() else { return false };
         let Some(row) = path.get(..rp.len() + 1).and_then(|p| app.ctrl(p)) else { return false };
         let Some(track) = row.attr("track").and_then(|t| t.parse::<usize>().ok()) else { return false };
         // The divider child's left edge is the single boundary value: the
         // drawing and this hit test both use it.
-        let Some(divider) = row.children.iter().find(|c| c.name == "TrackDivider").map(|c| c.rect.x as f32) else { return false };
-        let Some(wheel) = row.children.iter().find(|c| c.name == "PadLevel").map(|c| c.rect.x as f32) else { return false };
-        let zones = AuditionZones { tab_left: 0.0, divider, safety: wheel - AUDITION_BUFFER };
+        let Some(zones) = header_audition_zones(row) else { return false };
         // The label and the divider report x in their own coordinates (the
         // divider already is at its row x); the row reports row x.
         let x = if overload == "TrackHeader" { x } else { x + app.ctrl(path).map_or(0.0, |c| c.rect.x as f32) };
@@ -1397,6 +1569,14 @@ impl PatternPanel {
         match kind {
             MouseKind::Down => {
                 model.pad[e] = track;
+                // FORK(Bilduks): hover cue for silent zone — see FORK_CHANGES.md
+                // The press's zone drives the cue: a press in the silent zone
+                // keeps the tint (and the hand cursor) through its drag; any
+                // other press clears both.
+                let silent = x >= zones.tab_left && x < zones.divider;
+                self.hover_silent.set(silent.then_some(track));
+                self.silent_drag.set(silent.then_some(track));
+                self.active_drag.set(!silent);
                 if let Some((engine, pad)) = self.audition.take() {
                     out.push(Command::PadRelease { engine, pad });
                 }
@@ -1408,13 +1588,24 @@ impl PatternPanel {
             }
             // The press's release ends the preview, as the Pad Grid's own
             // mouse-up does.
-            MouseKind::Up => match self.audition.take() {
-                Some((engine, pad)) => {
-                    out.push(Command::PadRelease { engine, pad });
-                    true
-                }
-                None => false,
-            },
+            MouseKind::Up => {
+                let was_silent = self.silent_drag.take().is_some();
+                self.active_drag.set(false);
+                let was_hover = self.hover_silent.get();
+                // FORK(Bilduks): hover cue for silent zone — see FORK_CHANGES.md
+                // The cue settles on whatever is under the released pointer
+                // (the row's silent zone, else nothing).
+                let inside = x >= 0.0 && y >= 0.0 && x < row.rect.w as f32 && y < row.rect.h as f32;
+                self.hover_silent.set((inside && x >= zones.tab_left && x < zones.divider).then_some(track));
+                let released = match self.audition.take() {
+                    Some((engine, pad)) => {
+                        out.push(Command::PadRelease { engine, pad });
+                        true
+                    }
+                    None => false,
+                };
+                released || was_silent || was_hover != self.hover_silent.get()
+            }
             // A drag keeps the press's zone: no scrubbing, no re-trigger.
             _ => false,
         }
@@ -1429,8 +1620,8 @@ impl PatternPanel {
         let cur = model.current_pattern(e) as i32;
         match ev {
             // The pad name tab's silent selection / velocity preview.
-            UiEvent::Mouse { path, overload, kind, x, .. } if matches!(overload.as_str(), "TrackSelectArea" | "TrackHeader" | "TrackDivider") => {
-                self.audition_event(app, model, path, overload, *kind, *x, out)
+            UiEvent::Mouse { path, overload, kind, x, y } if matches!(overload.as_str(), "TrackSelectArea" | "TrackHeader" | "TrackDivider") => {
+                self.audition_event(app, model, path, overload, *kind, *x, *y, out)
             }
             UiEvent::Mouse { path, overload, kind, x, y } if overload == "PatternGraph" => {
                 let (Some(gp), Some(lay)) = (self.graph.clone(), self.layout(app, model)) else { return false };
@@ -2719,11 +2910,122 @@ impl PatternPanel {
             // so it draws over the row fill and its rect is the boundary
             // the hit test uses.
             "TrackDivider" => {
-                draw_audition_divider(r, p, c);
+                // FORK(Bilduks): hover cue for silent zone — see FORK_CHANGES.md
+                let lit = c.attr("track").and_then(|t| t.parse::<usize>().ok()).is_some_and(|t| self.silent_cue_track() == Some(t));
+                draw_audition_divider(r, p, c, lit);
+                true
+            }
+            // FORK(Bilduks): hover cue for silent zone — see FORK_CHANGES.md
+            // The silent selection zone's hover tint: a passive child under
+            // the row's own controls, its width the divider's x.
+            "TrackSilentTint" => {
+                self.draw_silent_cue(r, p, c);
+                true
+            }
+            // FORK(Bilduks): colour-label row wash — see FORK_CHANGES.md
+            // The stored pad colour label's header wash: a full-row passive
+            // child under the row's controls, the hover cue and the divider.
+            "TrackColourTint" => {
+                Self::draw_label_tint(model, r, p, c);
                 true
             }
             _ => false,
         }
+    }
+
+    // FORK(Bilduks): hover cue for silent zone — see FORK_CHANGES.md
+    /// The silent selection zone's hover tint: `TrackStyle`'s `colSelected`
+    /// (the pattern's selection colour) at a low alpha, over the row's
+    /// silent zone only (the child's rect is capped at `divider_x`).
+    /// Nothing at rest.
+    fn draw_silent_cue(&self, r: &Renderer, p: &mut Painter, c: &Ctrl) {
+        let track = c.attr("track").and_then(|t| t.parse::<usize>().ok());
+        if track.is_none() || track != self.silent_cue_track() {
+            return;
+        }
+        let col = r.styles.colour(TRACK_STYLE, "colSelected", Colour::rgba(255, 200, 200, 255)).with_alpha(SILENT_HOVER_ALPHA);
+        p.fill_rect(RectF::new(0.0, 0.0, c.rect.w as f32, c.rect.h as f32), col);
+    }
+
+    // FORK(Bilduks): colour-label row wash — see FORK_CHANGES.md
+    /// The pad's stored colour label (`PadColour` "r, g, b, a"), if it is
+    /// set and not fully transparent.
+    fn pad_label_colour(model: &Model, e: usize, track: usize) -> Option<Colour> {
+        let c = Colour::parse_literal(model.pad_node(e, track)?.attr("PadColour")?)?;
+        (c.a > 0).then_some(c)
+    }
+
+    /// `over` at `t` over opaque `base` (0 = base, 1 = over), straight
+    /// alpha; the result is opaque.
+    fn blend_colour(base: Colour, over: Colour, t: f32) -> Colour {
+        let t = t.clamp(0.0, 1.0);
+        let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8;
+        Colour::rgba(mix(base.r, over.r), mix(base.g, over.g), mix(base.b, over.b), 255)
+    }
+
+    /// The label colour toned for the light Pattern View washes: its linear
+    /// light is scaled by [`LABEL_TONE`], so hue and saturation stay and
+    /// the brightness order of the menu colours stays monotonic.
+    fn toned_label(label: Colour) -> Colour {
+        let scale = |v: u8| {
+            let v = v as f32 / 255.0;
+            let lin = if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            let t = (lin * LABEL_TONE).clamp(0.0, 1.0);
+            let s = if t <= 0.0031308 { t * 12.92 } else { 1.055 * t.powf(1.0 / 2.4) - 0.055 };
+            (s * 255.0).round().clamp(0.0, 255.0) as u8
+        };
+        Colour::rgba(scale(label.r), scale(label.g), scale(label.b), 255)
+    }
+
+    /// WCAG relative luminance of an opaque colour (sRGB).
+    fn relative_luminance(c: Colour) -> f32 {
+        let lin = |v: u8| {
+            let v = v as f32 / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+    }
+
+    /// WCAG contrast ratio between two opaque colours.
+    #[cfg(test)]
+    fn contrast_ratio(a: Colour, b: Colour) -> f32 {
+        let (x, y) = (Self::relative_luminance(a), Self::relative_luminance(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    /// The header row's opaque label wash: `label` over `base` at `alpha`,
+    /// lifted towards `lift` (the row's own fill) until its relative
+    /// luminance reaches `min_luminance`. Dark labels show as a light wash
+    /// of the same hue and keep the row's dark text and controls readable;
+    /// bright and muted labels keep their colour.
+    fn header_label_wash(base: Colour, label: Colour, alpha: f32, min_luminance: f32, lift: Colour) -> Colour {
+        let wash = Self::blend_colour(base, Self::toned_label(label), alpha);
+        if Self::relative_luminance(wash) >= min_luminance {
+            return wash;
+        }
+        let (mut lo, mut hi) = (0.0f32, 1.0f32);
+        for _ in 0..16 {
+            let mid = (lo + hi) * 0.5;
+            if Self::relative_luminance(Self::blend_colour(wash, lift, mid)) >= min_luminance {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        Self::blend_colour(wash, lift, hi)
+    }
+
+    /// The header row's full-panel label wash, in the row's own fill's
+    /// selected/unselected style, keeping the dark row text and controls
+    /// legible (see [`PatternPanel::header_label_wash`]).
+    fn draw_label_tint(model: &Model, r: &Renderer, p: &mut Painter, c: &Ctrl) {
+        let Some(track) = c.attr("track").and_then(|t| t.parse::<usize>().ok()) else { return };
+        let e = model.engine;
+        let Some(label) = Self::pad_label_colour(model, e, track) else { return };
+        let style = if model.pad[e] == track { "TrackSelectedStyle" } else { "TrackNotSelectedStyle" };
+        let base = r.styles.colour(style, "colFill", Colour::rgba(237, 241, 243, 255));
+        let wash = Self::header_label_wash(base, label, HEADER_LABEL_ALPHA, HEADER_MIN_LUMINANCE, base);
+        p.fill_rect(RectF::new(0.0, 0.0, c.rect.w as f32, c.rect.h as f32), wash);
     }
 
     /// The grid control's layout of `pat`.
@@ -2770,6 +3072,15 @@ impl PatternPanel {
         if sel >= lay.first_track && sel < lay.first_track + lay.tracks {
             let y = lay.row_y(lay.row_of(sel));
             p.fill_rect(RectF::new(0.0, y, w, lay.row_h), s.colour(BACK_STYLE, "colSelectedTrack", pink));
+        }
+        // FORK(Bilduks): colour-label row wash — see FORK_CHANGES.md
+        // The stored pad colour label tints the row's whole lane: translucent
+        // over the beat shading (so the alternating groups and the
+        // fourth-column accents stay visible) and under the play column,
+        // steps, overlays and grid lines.
+        for row in 0..lay.tracks {
+            let Some(label) = Self::pad_label_colour(model, e, lay.track(row)) else { continue };
+            p.fill_rect(RectF::new(0.0, lay.row_y(row), w, lay.row_h), Self::toned_label(label).with_alpha(LANE_LABEL_ALPHA));
         }
         // Playback position (per-track step when tracks wrap); stopped,
         // the column stays on the first step as in the original.
@@ -3328,6 +3639,83 @@ mod audition_tests {
         assert_eq!(one.active_width(), 1.0);
         assert_eq!(audition_velocity(one.divider, &one), Some(1));
         assert_eq!(audition_velocity(one.safety, &one), Some(127));
+    }
+}
+
+#[cfg(test)]
+mod colour_label_tests {
+    use super::*;
+    use crate::padmenu::COLOURS;
+
+    fn menu_colours() -> impl Iterator<Item = (&'static str, Colour)> {
+        COLOURS.iter().map(|hex| (*hex, Colour::parse_literal(hex).expect("menu colour")))
+    }
+
+    #[test]
+    fn stored_pad_colour_is_the_row_label() {
+        let mut m = Model::new(dreist_formats::Node::new("root", None));
+        assert_eq!(PatternPanel::pad_label_colour(&m, 0, 0), None);
+        m.pad_mut(0, 3).set("PadColour", "0, 128, 255, 255");
+        assert_eq!(PatternPanel::pad_label_colour(&m, 0, 3), Some(Colour::rgba(0, 128, 255, 255)));
+        assert_eq!(PatternPanel::pad_label_colour(&m, 0, 2), None, "another track's pad has no label");
+        m.pad_mut(0, 4).set("PadColour", "0, 0, 0, 0");
+        assert_eq!(PatternPanel::pad_label_colour(&m, 0, 4), None, "a transparent label is no label");
+        m.pad_mut(0, 5).set("PadColour", "");
+        assert_eq!(PatternPanel::pad_label_colour(&m, 0, 5), None);
+    }
+
+    #[test]
+    fn every_menu_colour_tints_the_header_with_readable_text() {
+        let bases = [Colour::rgba(216, 223, 227, 255), Colour::rgba(237, 241, 243, 255)];
+        let text = Colour::rgba(33, 38, 41, 255);
+        for (hex, label) in menu_colours() {
+            for base in bases {
+                let wash = PatternPanel::header_label_wash(base, label, HEADER_LABEL_ALPHA, HEADER_MIN_LUMINANCE, base);
+                assert!(PatternPanel::relative_luminance(wash) >= HEADER_MIN_LUMINANCE - 1e-4, "{hex}: {wash:?}");
+                let ratio = PatternPanel::contrast_ratio(wash, text);
+                assert!(ratio >= 4.5, "{hex} on {base:?}: text contrast {ratio:.2}");
+                assert_ne!(wash, base, "{hex} leaves the header untinted");
+            }
+        }
+    }
+
+    #[test]
+    fn every_menu_colour_tints_the_lane_and_keeps_the_beat_shading_and_steps_readable() {
+        let fill = Colour::rgba(237, 241, 243, 255);
+        let alt = Colour::rgba(216, 223, 227, 255);
+        let step = Colour::rgba(33, 38, 41, 255);
+        for (hex, label) in menu_colours() {
+            let toned = PatternPanel::toned_label(label);
+            let on_fill = PatternPanel::blend_colour(fill, toned, LANE_LABEL_ALPHA);
+            let on_alt = PatternPanel::blend_colour(alt, toned, LANE_LABEL_ALPHA);
+            assert_ne!(on_fill, fill, "{hex} leaves the lane background untinted");
+            assert_ne!(on_fill, on_alt, "{hex} flattens the alternating beat shading");
+            let d = on_fill.r.abs_diff(on_alt.r).max(on_fill.g.abs_diff(on_alt.g)).max(on_fill.b.abs_diff(on_alt.b));
+            assert!(d >= 8, "{hex}: beat shading is only {d} levels");
+            for (name, bg) in [("fill", on_fill), ("alt", on_alt)] {
+                let ratio = PatternPanel::contrast_ratio(bg, step);
+                assert!(ratio >= 4.5, "{hex} on {name}: step contrast {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn label_tone_keeps_hue_and_brightness_order() {
+        for (hex, label) in menu_colours() {
+            let toned = PatternPanel::toned_label(label);
+            let want = PatternPanel::relative_luminance(label) * LABEL_TONE;
+            let got = PatternPanel::relative_luminance(toned);
+            assert!((got - want).abs() < 0.02, "{hex}: toned luminance {got:.3}, want {want:.3}");
+            assert_eq!(toned.a, 255, "{hex}");
+            // The channel order (the hue) stays: the brightest channel is
+            // still the brightest and the darkest still the darkest.
+            let order = |c: Colour| {
+                let mut v = [('r', c.r), ('g', c.g), ('b', c.b)];
+                v.sort_by_key(|x| x.1);
+                [v[0].0, v[1].0, v[2].0]
+            };
+            assert_eq!(order(toned), order(label), "{hex} changes hue");
+        }
     }
 }
 

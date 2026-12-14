@@ -26,6 +26,10 @@ impl WindowApp for Hosted {
     }
     fn frame(&mut self) {
         self.0.poll_waveforms();
+        // FORK(Bilduks): hover cue for silent zone — see FORK_CHANGES.md
+        // A pointer move the hover events do not cover (onto a control-less
+        // area) still clears the pad-header cue, so its frame repaints.
+        self.0.sync_hover();
         let cmds = self.0.take_commands();
         (self.1)(&mut self.0, cmds);
     }

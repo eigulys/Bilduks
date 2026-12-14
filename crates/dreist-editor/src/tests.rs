@@ -1666,6 +1666,315 @@ fn pattern_track_name_tab_previews_at_the_press_velocity() {
 }
 
 #[test]
+fn pattern_track_silent_zone_hover_cue() {
+    use dreist_gui::app::MouseButton;
+    use dreist_gui::cursor::Cursor;
+    let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
+    ed.sync();
+    let e = ed.model.engine;
+    let rows = ed.app.root.path_of("ControlsScrollView").unwrap();
+    let row_path = |r: usize| {
+        let mut p = rows.clone();
+        p.push(r);
+        p
+    };
+    let (row0, row1) = (row_path(0), row_path(1));
+    // A row header's root origin, divider x, label x, safety edge, size and
+    // track (the same values the hit test uses).
+    let geom = |ed: &Editor, row: &[usize]| -> (f32, f32, f32, f32, f32, i32, i32, usize) {
+        let c = ed.app.ctrl(row).unwrap();
+        let (ox, oy) = ed.app.origin(row);
+        let rect = |n: &str| c.children.iter().find(|k| k.name == n).unwrap().rect;
+        let divider = rect("TrackDivider").x as f32;
+        let label = rect("SelectArea").x as f32;
+        let knob = rect("PadLevel").x as f32;
+        (ox as f32, oy as f32, divider, label, knob - crate::pattern::AUDITION_BUFFER, c.rect.w, c.rect.h, c.attr("track").unwrap().parse().unwrap())
+    };
+    let track0 = ed.app.ctrl(&row0).unwrap().attr("track").unwrap().parse::<usize>().unwrap();
+    // Row 0 already selected, so a silent press leaves the row's fill alone.
+    ed.model.pad[e] = track0;
+    ed.sync();
+    let (ox0, oy0, divider0, label0, safety0, rw0, rh0, _) = geom(&ed, &row0);
+    let (ox1, oy1, divider1, _, _, _, rh1, _) = geom(&ed, &row1);
+    assert!(divider0 > 0.0 && divider0 < label0, "the divider is left of the label");
+    assert!(ox1 == ox0 && oy1 > oy0, "row 1 is below row 0");
+    let move_to = |ed: &mut Editor, x: f32, y: f32| {
+        for ev in ed.app.mouse_move(x, y) {
+            ed.handle(&ev);
+        }
+    };
+    let press = |ed: &mut Editor| {
+        for ev in ed.app.mouse_down(MouseButton::Left) {
+            ed.handle(&ev);
+        }
+    };
+    let release = |ed: &mut Editor| {
+        for ev in ed.app.mouse_up(MouseButton::Left) {
+            ed.handle(&ev);
+        }
+    };
+    // Differing pixels between two frames: count and bounding box.
+    let changed = |a: &dreist_gui::tiny_skia::Pixmap, b: &dreist_gui::tiny_skia::Pixmap| -> (usize, i32, i32, i32, i32) {
+        let w = a.width() as i32;
+        let (mut n, mut x0, mut y0, mut x1, mut y1) = (0usize, i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        for (i, (p, q)) in a.data().chunks(4).zip(b.data().chunks(4)).enumerate() {
+            if p.iter().zip(q).take(3).any(|(u, v)| u.abs_diff(*v) > 1) {
+                n += 1;
+                let (x, y) = (i as i32 % w, i as i32 / w);
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            }
+        }
+        (n, x0, y0, x1, y1)
+    };
+    // The cue's expected rectangle on a row: the silent zone up to the
+    // divider plus the divider line.
+    let in_cue = |d: (usize, i32, i32, i32, i32), ox: f32, oy: f32, divider: f32, rh: i32| {
+        d.1 >= ox as i32 && d.3 <= (ox + divider + crate::pattern::DIVIDER_W as f32) as i32 && d.2 >= oy as i32 && d.4 < oy as i32 + rh
+    };
+    let partial_matches_full = |ed: &mut Editor| -> (bool, dreist_gui::tiny_skia::Pixmap) {
+        let partial = ed.render_frame(1.0).clone();
+        let full = ed.render(1.0);
+        (changed(&partial, &full).0 <= 4, full)
+    };
+
+    let rest = ed.render(1.0);
+    // Hovering the silent margin: the pointer hand and a tint confined to
+    // that row's silent zone; the partial repaint matches the full frame.
+    move_to(&mut ed, ox0 + 2.0, oy0 + 1.0);
+    assert_eq!(ed.app.cursor, Cursor::Hand, "the silent margin is the pointer hand");
+    let (ok, full) = partial_matches_full(&mut ed);
+    assert!(ok, "the hover repaint of the silent zone matches a full frame");
+    let d = changed(&rest, &full);
+    assert!(d.0 > 0 && in_cue(d, ox0, oy0, divider0, rh0), "the hover tints only the silent zone: {d:?}");
+    // Hovering the arrow strip keeps the cue (the strip is inside the
+    // silent zone) and the disclosure button still owns its click.
+    move_to(&mut ed, ox0 + 10.0, oy0 + 2.0);
+    assert_eq!(ed.app.cursor, Cursor::Hand);
+    let (ok, full) = partial_matches_full(&mut ed);
+    assert!(ok);
+    let d = changed(&rest, &full);
+    assert!(d.0 > 0 && in_cue(d, ox0, oy0, divider0, rh0), "the arrow strip is in the silent zone: {d:?}");
+    // Moving into the active zone clears the tint at once; its cursor is
+    // the editor's existing horizontal-resize one.
+    move_to(&mut ed, ox0 + label0 + 5.0, oy0 + rh0 as f32 * 0.5);
+    assert_eq!(ed.app.cursor, Cursor::LeftRight, "the active zone has the horizontal cursor");
+    let (ok, full) = partial_matches_full(&mut ed);
+    assert!(ok);
+    assert!(changed(&rest, &full).0 <= 4, "moving into the active zone clears the tint");
+    // Only the hovered row is tinted: hovering row 1 leaves row 0 at rest.
+    move_to(&mut ed, ox1 + 2.0, oy1 + 1.0);
+    assert_eq!(ed.app.cursor, Cursor::Hand);
+    let (ok, full) = partial_matches_full(&mut ed);
+    assert!(ok);
+    let d = changed(&rest, &full);
+    assert!(d.0 > 0 && in_cue(d, ox1, oy1, divider1, rh1), "only the hovered row is tinted: {d:?}");
+    // The right safety buffer and the pad level knob keep the arrow and
+    // show no tint.
+    move_to(&mut ed, ox0 + safety0 + 1.0, oy0 + 1.0);
+    assert_eq!(ed.app.cursor, Cursor::Arrow, "the safety buffer keeps the arrow");
+    let full = ed.render(1.0);
+    assert!(changed(&rest, &full).0 <= 4, "the safety buffer shows no tint");
+    move_to(&mut ed, ox0 + 114.0, oy0 + rh0 as f32 * 0.5);
+    assert_eq!(ed.app.cursor, Cursor::Arrow, "the pad level knob keeps the arrow");
+    let full = ed.render(1.0);
+    assert!(changed(&rest, &full).0 <= 4, "the pad level knob shows no tint");
+    // A drag that starts in the silent zone keeps the tint visible across
+    // the active zone, capped at the divider, and previews/re-triggers
+    // nothing; the release clears it.
+    ed.take_commands();
+    move_to(&mut ed, ox0 + 2.0, oy0 + 1.0);
+    press(&mut ed);
+    assert!(ed.take_commands().is_empty(), "the silent press stays silent");
+    assert_eq!(ed.model.pad[e], track0);
+    assert_eq!(ed.app.cursor, Cursor::Hand);
+    let held = ed.render(1.0);
+    let d = changed(&rest, &held);
+    assert!(d.0 > 0 && in_cue(d, ox0, oy0, divider0, rh0), "the held press keeps the tint: {d:?}");
+    move_to(&mut ed, ox0 + label0 + 12.0, oy0 + rh0 as f32 * 0.5);
+    assert!(ed.take_commands().is_empty(), "dragging into the active zone does not preview");
+    let (ok, full) = partial_matches_full(&mut ed);
+    assert!(ok);
+    let d = changed(&rest, &full);
+    assert!(d.0 > 0 && in_cue(d, ox0, oy0, divider0, rh0), "the tint stays capped at the divider: {d:?}");
+    release(&mut ed);
+    assert!(ed.take_commands().is_empty(), "the silent drag's release stays silent");
+    let full = ed.render(1.0);
+    assert!(changed(&rest, &full).0 <= 4, "the tint clears on release in the active zone");
+    // A drag that started in the active zone does not tint the silent zone
+    // when it crosses it; the release there settles the hover cue.
+    ed.take_commands();
+    move_to(&mut ed, ox0 + label0 + 12.0, oy0 + rh0 as f32 * 0.5);
+    press(&mut ed);
+    assert!(!ed.take_commands().is_empty(), "an active press previews");
+    move_to(&mut ed, ox0 + 3.0, oy0 + rh0 as f32 * 0.5);
+    let full = ed.render(1.0);
+    assert!(changed(&rest, &full).0 <= 4, "an active drag does not tint the silent zone");
+    release(&mut ed);
+    ed.take_commands();
+    let full = ed.render(1.0);
+    let d = changed(&rest, &full);
+    assert!(d.0 > 0 && in_cue(d, ox0, oy0, divider0, rh0), "the release over the silent zone shows the hover cue: {d:?}");
+    // Leaving the row to the pattern grid clears the cue.
+    move_to(&mut ed, ox0 + 2.0, oy0 + 1.0);
+    assert_eq!(ed.app.cursor, Cursor::Hand);
+    let grid = ed.app.root.path_of("PatternGrid").unwrap();
+    let (gx, gy) = ed.app.origin(&grid);
+    move_to(&mut ed, gx as f32 + 20.0, gy as f32 + 8.0);
+    let full = ed.render(1.0);
+    assert!(changed(&rest, &full).0 <= 4, "leaving the row clears the cue");
+    assert_ne!(ed.app.cursor, Cursor::Hand);
+    // A move whose hover events are not delivered still clears the cue at
+    // the next frame (the pointer reconciliation).
+    move_to(&mut ed, ox0 + 2.0, oy0 + 1.0);
+    assert_eq!(ed.app.cursor, Cursor::Hand);
+    let _ = ed.app.mouse_move(ox0 + label0 + 5.0, oy0 + rh0 as f32 * 0.5);
+    let (ok, full) = partial_matches_full(&mut ed);
+    assert!(ok, "the frame reconciliation repaints the cleared cue");
+    assert!(changed(&rest, &full).0 <= 4, "the stale cue is cleared");
+    // At rest again, the header is unchanged.
+    move_to(&mut ed, gx as f32 + 20.0, gy as f32 + 8.0);
+    let full = ed.render(1.0);
+    assert!(changed(&rest, &full).0 <= 4, "the header returns to its at-rest look");
+    let _ = rw0;
+}
+
+#[test]
+fn pattern_track_colour_label_tints_the_whole_row_and_header() {
+    use dreist_gui::app::{MouseKind, UiEvent};
+    let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
+    // All 64 pads: the track rows scroll, so a colour must follow the
+    // logical track when its visible row changes.
+    ed.model.bank = 4;
+    ed.sync();
+    let e = ed.model.engine;
+    let pad_before = ed.model.pad[e];
+    let rows = ed.app.root.path_of("ControlsScrollView").unwrap();
+    let grid = ed.app.root.path_of("PatternGrid").unwrap();
+    let row_at = |r: usize| -> Vec<usize> {
+        let mut p = rows.clone();
+        p.push(r);
+        p
+    };
+    let (row0, row1) = (row_at(0), row_at(1));
+    let select_area = |ed: &Editor, row: &[usize]| -> Vec<usize> {
+        let rel = ed.app.ctrl(row).unwrap().path_of("SelectArea").unwrap();
+        [row.to_vec(), rel].concat()
+    };
+    let sa1 = select_area(&ed, &row1);
+    let track0 = ed.app.ctrl(&row0).unwrap().attr("track").unwrap().parse::<usize>().unwrap();
+    let track1 = ed.app.ctrl(&row1).unwrap().attr("track").unwrap().parse::<usize>().unwrap();
+    assert_ne!(track0, track1);
+    assert_eq!(ed.model.pad_node(e, track1).and_then(|n| n.attr("PadColour")), None);
+    let geometry = |ed: &Editor| -> Vec<(String, i32, i32, i32, i32)> {
+        let mut v = Vec::new();
+        for (name, p) in [("rows", rows.clone()), ("grid", grid.clone()), ("row0", row0.clone()), ("row1", row1.clone())] {
+            let c = ed.app.ctrl(&p).unwrap();
+            let (x, y) = ed.app.origin(&p);
+            v.push((name.to_string(), x, y, c.rect.w, c.rect.h));
+            if name.starts_with("row") {
+                for k in &c.children {
+                    v.push((format!("{name}/{}", k.name), x + k.rect.x, y + k.rect.y, k.rect.w, k.rect.h));
+                }
+            }
+        }
+        v
+    };
+    let layout_sig = |ed: &Editor| format!("{:?}", ed.pattern.as_ref().unwrap().layout(&ed.app, &ed.model).unwrap());
+    let geom_before = geometry(&ed);
+    let lay_before = layout_sig(&ed);
+    let base = ed.render(1.0);
+    let changed = |a: &dreist_gui::tiny_skia::Pixmap, b: &dreist_gui::tiny_skia::Pixmap| -> usize {
+        a.data().chunks(4).zip(b.data().chunks(4)).filter(|(p, q)| p.iter().zip(q.iter()).take(3).any(|(u, v)| u.abs_diff(*v) > 1)).count()
+    };
+    let pick_menu = |ed: &mut Editor, area: &[usize], label: &str| {
+        ed.handle(&UiEvent::Mouse { path: area.to_vec(), overload: "TrackSelectArea".into(), kind: MouseKind::RightDown, x: 5.0, y: 5.0 });
+        let items = ed.app.menu.as_ref().expect("track menu").items.clone();
+        let i = items.iter().position(|s| s == label).unwrap_or_else(|| panic!("{label} in {items:?}"));
+        ed.handle(&UiEvent::MenuSelected { anchor: area.to_vec(), name: "SelectArea".into(), index: i });
+    };
+    // Pick the blue label (#0080ff) through the real track menu.
+    pick_menu(&mut ed, &sa1, "Set colour label... ▸");
+    ed.handle(&UiEvent::MenuSelected { anchor: sa1.clone(), name: "SelectArea".into(), index: 8 });
+    // The app consumes the menu on the click; the direct event above leaves
+    // it open, so close it before rendering the frame.
+    ed.app.menu = None;
+    assert_eq!(ed.model.pad_node(e, track1).and_then(|n| n.attr("PadColour")), Some("0, 128, 255, 255"));
+    assert_eq!(ed.model.pad_node(e, track0).and_then(|n| n.attr("PadColour")), None, "the action targets the right-clicked row's track");
+    assert_eq!(geometry(&ed), geom_before, "the colour changes no geometry");
+    assert_eq!(layout_sig(&ed), lay_before, "the colour changes no grid layout");
+    // The update repaints immediately: the partial frame matches a full one.
+    let partial = ed.render_frame(1.0).clone();
+    let full = ed.render(1.0);
+    assert!(changed(&partial, &full) <= 4, "the colour repaint is complete");
+    let px = |pm: &dreist_gui::tiny_skia::Pixmap, x: f32, y: f32| pm.pixel(x as u32, y as u32).unwrap();
+    let (ox0, oy0) = ed.app.origin(&row0);
+    let (ox1, oy1) = ed.app.origin(&row1);
+    let (gx, gy) = ed.app.origin(&grid);
+    let lay = ed.pattern.as_ref().unwrap().layout(&ed.app, &ed.model).unwrap();
+    let cell = |track: usize, step: usize| -> (f32, f32) { (gx as f32 + lay.step_x(step) + lay.step_w * 0.5, gy as f32 + lay.row_y(lay.row_of(track)) + lay.row_h * 0.5) };
+    let (hx, hy) = (ox1 as f32 + 2.0, oy1 as f32 + 2.0);
+    let (gx1, gy1) = cell(track1, 1);
+    let (gx0, gy0) = cell(track0, 1);
+    assert_ne!(px(&base, hx, hy), px(&full, hx, hy), "the header row is tinted");
+    assert_ne!(px(&base, gx1, gy1), px(&full, gx1, gy1), "the grid lane is tinted");
+    assert_eq!(px(&base, ox0 as f32 + 2.0, oy0 as f32 + 2.0), px(&full, ox0 as f32 + 2.0, oy0 as f32 + 2.0), "the uncoloured row's header is unchanged");
+    assert_eq!(px(&base, gx0, gy0), px(&full, gx0, gy0), "the uncoloured row's lane is unchanged");
+    // The whole change stays inside the coloured row's header and lane.
+    let w = base.width() as i32;
+    let (rw1, rh1) = (ed.app.ctrl(&row1).unwrap().rect.w, ed.app.ctrl(&row1).unwrap().rect.h);
+    let gw = ed.app.ctrl(&grid).unwrap().rect.w;
+    let grid_row1 = gy + lay.row_y(lay.row_of(track1)) as i32;
+    let mut outside = 0usize;
+    let view = ed.app.abs_rect(&rows);
+    for (i, (p, q)) in base.data().chunks(4).zip(full.data().chunks(4)).enumerate() {
+        if !p.iter().zip(q).take(3).any(|(u, v)| u.abs_diff(*v) > 1) {
+            continue;
+        }
+        let (x, y) = (i as i32 % w, i as i32 / w);
+        let in_header = x >= ox1 && x < ox1 + rw1 && y >= oy1 && y < oy1 + rh1;
+        let in_lane = x >= gx && x < gx + gw && y >= grid_row1 && y < grid_row1 + lay.row_h as i32;
+        let in_view = x >= view.x && x < gx + gw && y >= view.y && y < view.y + view.h;
+        if in_view && !in_header && !in_lane {
+            outside += 1;
+        }
+    }
+    assert_eq!(outside, 0, "the tint stays inside the coloured row's header and lane (columns {gx}+{gw})");
+    // Selection stays distinguishable from the label colour.
+    ed.model.pad[e] = track1;
+    ed.sync();
+    let selected = ed.render(1.0);
+    assert_ne!(px(&selected, hx, hy), px(&full, hx, hy), "the selected header still reads as selected");
+    assert_ne!(px(&selected, gx1, gy1), px(&full, gx1, gy1), "the selected lane still reads as selected");
+    ed.model.pad[e] = pad_before;
+    ed.sync();
+    // Scrolling moves the logical track to another row without a rebuild;
+    // the colour moves with the track, not with a stale row index.
+    let before_scroll_row1_track = ed.app.ctrl(&row1).unwrap().attr("track").unwrap().parse::<usize>().unwrap();
+    assert_eq!(before_scroll_row1_track, track1);
+    ed.model.pattern_view[e].v_scroll = 1;
+    ed.sync();
+    assert_eq!(ed.pattern.as_ref().unwrap().layout(&ed.app, &ed.model).unwrap().first_row, 1);
+    assert_eq!(ed.app.ctrl(&row0).unwrap().attr("track").unwrap().parse::<usize>().unwrap(), track1, "the track moved up to row 0");
+    let scrolled = ed.render(1.0);
+    let lay = ed.pattern.as_ref().unwrap().layout(&ed.app, &ed.model).unwrap();
+    let scrolled_cell = |row: usize| -> (f32, f32) { (gx as f32 + lay.step_x(1) + lay.step_w * 0.5, gy as f32 + lay.row_y(row) + lay.row_h * 0.5) };
+    let (sx0, sy0) = scrolled_cell(0);
+    let (sx1, sy1) = scrolled_cell(1);
+    assert_ne!(px(&base, sx0, sy0), px(&scrolled, sx0, sy0), "the colour follows the track to its new row");
+    assert_eq!(px(&base, sx1, sy1), px(&scrolled, sx1, sy1), "the old row is uncoloured again");
+    // Clear the label: the stock row appearance returns.
+    ed.model.pattern_view[e].v_scroll = 0;
+    ed.sync();
+    assert_eq!(ed.app.ctrl(&row1).unwrap().attr("track").unwrap().parse::<usize>().unwrap(), track1);
+    pick_menu(&mut ed, &sa1, "Set colour label... ▸");
+    ed.handle(&UiEvent::MenuSelected { anchor: sa1.clone(), name: "SelectArea".into(), index: 0 });
+    ed.app.menu = None;
+    assert_eq!(ed.model.pad_node(e, track1).and_then(|n| n.attr("PadColour")), None, "the transparent cell clears the label");
+    let cleared = ed.render(1.0);
+    assert_eq!(changed(&base, &cleared), 0, "clearing the label restores the stock row");
+}
+
+#[test]
 fn knob_double_click_resets() {
     use dreist_engine::binding::id;
     let Some(mut ed) = demo_editor("Presets/Hollow.geist") else { return };
