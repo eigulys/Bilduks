@@ -1530,6 +1530,142 @@ fn pattern_track_level_knob_sets_the_pad_gain() {
 }
 
 #[test]
+fn pattern_track_name_tab_previews_at_the_press_velocity() {
+    use dreist_gui::app::MouseKind;
+    let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
+    ed.sync();
+    let e = ed.model.engine;
+    let rows = ed.app.root.path_of("ControlsScrollView").unwrap();
+    // A row's child path, the row's track and its audition zones from the
+    // laid-out children (`TrackDivider`, the `SelectArea` label, the knob).
+    let parts = |ed: &Editor, r: usize| -> (Vec<usize>, usize, Vec<usize>, Vec<usize>, crate::pattern::AuditionZones) {
+        let mut row = rows.clone();
+        row.push(r);
+        let c = ed.app.ctrl(&row).unwrap();
+        let pos = |n: &str| c.children.iter().position(|k| k.name == n).unwrap();
+        let mut divider = row.clone();
+        divider.push(pos("TrackDivider"));
+        let mut sa = row.clone();
+        sa.push(pos("SelectArea"));
+        let divider_x = ed.app.ctrl(&divider).unwrap().rect.x as f32;
+        let label_left = ed.app.ctrl(&sa).unwrap().rect.x as f32;
+        let wheel = c.children[pos("PadLevel")].rect.x as f32;
+        let zones = crate::pattern::AuditionZones { tab_left: 0.0, divider: divider_x, safety: wheel - crate::pattern::AUDITION_BUFFER };
+        assert_eq!(zones, crate::pattern::audition_zones(Some(label_left), wheel), "the hit test uses the drawn layout");
+        (row, c.attr("track").unwrap().parse::<usize>().unwrap(), divider, sa, zones)
+    };
+    let (row, track, divider, sa, zones) = parts(&ed, 0);
+    // The divider sits in the left margin before the label's text.
+    let label_left = ed.app.ctrl(&sa).unwrap().rect.x as f32;
+    assert!(zones.divider > zones.tab_left, "the silent zone is not empty: {zones:?}");
+    assert!(zones.divider < label_left, "the divider stays left of the text: {} vs {label_left}", zones.divider);
+    assert!(zones.divider + crate::pattern::DIVIDER_INSET <= label_left, "the 2 px inset is out of the silent zone");
+    assert!(zones.active_width() > 0.0, "the row has a preview zone: {zones:?}");
+    let mouse = |ed: &mut Editor, path: &[usize], overload: &str, kind: MouseKind, x: f32| ed.handle(&UiEvent::Mouse { path: path.to_vec(), overload: overload.into(), kind, x, y: 1.0 });
+    let hits = |ed: &mut Editor| -> Vec<(usize, usize, u32)> {
+        ed.take_commands()
+            .into_iter()
+            .filter_map(|c| match c {
+                Command::PadHit { engine, pad, velocity } => Some((engine, pad, velocity)),
+                _ => None,
+            })
+            .collect()
+    };
+    let releases = |ed: &mut Editor, pad: usize| -> usize { ed.take_commands().into_iter().filter(|c| matches!(c, Command::PadRelease { engine, pad: p } if *engine == e && *p == pad)).count() };
+    // `x` is local to the control at `path`; `row_x` is the row's x.
+    let local = |ed: &Editor, path: &[usize], row_x: f32| row_x - ed.app.ctrl(path).unwrap().rect.x as f32;
+    // The silent zone selects the row's pad and previews nothing, on the
+    // press and on the release.
+    ed.model.pad[e] = (track + 1) % 64;
+    ed.take_commands();
+    mouse(&mut ed, &row, "TrackHeader", MouseKind::Down, zones.divider - 1.0);
+    assert!(hits(&mut ed).is_empty());
+    assert_eq!(ed.model.pad[e], track);
+    // Holding from the silent margin and dragging into the active zone
+    // stays silent too.
+    mouse(&mut ed, &row, "TrackHeader", MouseKind::Drag, (zones.divider + zones.safety) * 0.5);
+    assert!(hits(&mut ed).is_empty());
+    mouse(&mut ed, &row, "TrackHeader", MouseKind::Up, zones.divider - 1.0);
+    assert!(ed.take_commands().is_empty());
+    // The active zone: 1 at its left edge (the divider itself), 64 in the
+    // middle, 127 at its right edge; the pad is released once.
+    for (row_x, path, velocity) in [(zones.divider, &divider, 1u32), ((zones.divider + zones.safety) * 0.5, &sa, 64), (zones.safety, &sa, 127)] {
+        ed.take_commands();
+        let x = local(&ed, path, row_x);
+        mouse(&mut ed, path, if path == &divider { "TrackDivider" } else { "TrackSelectArea" }, MouseKind::Down, x);
+        assert_eq!(hits(&mut ed), vec![(e, track, velocity)]);
+        mouse(&mut ed, path, if path == &divider { "TrackDivider" } else { "TrackSelectArea" }, MouseKind::Up, x);
+        assert_eq!(releases(&mut ed, track), 1);
+    }
+    // The safety buffer before `PadLevel` never previews.
+    ed.take_commands();
+    let x = local(&ed, &sa, zones.safety + 1.0);
+    mouse(&mut ed, &sa, "TrackSelectArea", MouseKind::Down, x);
+    assert!(hits(&mut ed).is_empty());
+    mouse(&mut ed, &sa, "TrackSelectArea", MouseKind::Up, x);
+    ed.take_commands();
+    // A drag after the press does not re-trigger.
+    let x = local(&ed, &sa, zones.safety);
+    mouse(&mut ed, &sa, "TrackSelectArea", MouseKind::Down, x);
+    ed.take_commands();
+    for row_x in [zones.divider + 8.0, zones.safety - 1.0, zones.divider, zones.safety] {
+        let x = local(&ed, &sa, row_x);
+        mouse(&mut ed, &sa, "TrackSelectArea", MouseKind::Drag, x);
+        assert!(hits(&mut ed).is_empty(), "a drag does not re-trigger");
+    }
+    // Releasing outside the tab still sends the one release, and a second
+    // release sends nothing.
+    let outside = ed.app.ctrl(&sa).unwrap().rect.w as f32 + 2.0;
+    mouse(&mut ed, &sa, "TrackSelectArea", MouseKind::Up, outside);
+    assert_eq!(releases(&mut ed, track), 1);
+    mouse(&mut ed, &sa, "TrackSelectArea", MouseKind::Up, outside);
+    assert!(ed.take_commands().is_empty());
+    // The auditioned pad is the clicked row's, not the selected one.
+    let (row1, track1, divider1, _, zones1) = parts(&ed, 1);
+    assert_ne!(track1, track);
+    ed.model.pad[e] = track;
+    ed.take_commands();
+    mouse(&mut ed, &row1, "TrackHeader", MouseKind::Down, zones1.divider - 1.0);
+    assert!(hits(&mut ed).is_empty());
+    assert_eq!(ed.model.pad[e], track1, "the silent zone selects the clicked row");
+    assert_eq!(ed.app.ctrl(&divider1).unwrap().rect.x as f32, zones1.divider);
+    ed.model.pad[e] = track;
+    mouse(&mut ed, &divider1, "TrackDivider", MouseKind::Down, 0.0);
+    assert_eq!(hits(&mut ed), vec![(e, track1, 1)]);
+    mouse(&mut ed, &divider1, "TrackDivider", MouseKind::Up, 0.0);
+    assert_eq!(releases(&mut ed, track1), 1);
+    // Real pointer routing: a click in the row's leading margin reaches the
+    // row, the divider and the label their own controls.
+    use dreist_gui::app::MouseButton;
+    let click = |ed: &mut Editor, x: f32, y: f32| {
+        for ev in ed.app.mouse_move(x, y) {
+            ed.handle(&ev);
+        }
+        for ev in ed.app.mouse_down(MouseButton::Left) {
+            ed.handle(&ev);
+        }
+        for ev in ed.app.mouse_up(MouseButton::Left) {
+            ed.handle(&ev);
+        }
+    };
+    let (ox, oy) = ed.app.origin(&row);
+    ed.model.pad[e] = (track + 1) % 64;
+    ed.take_commands();
+    click(&mut ed, ox as f32 + 2.0, oy as f32 + 1.0);
+    assert!(hits(&mut ed).is_empty(), "the leading margin stays silent");
+    assert_eq!(ed.model.pad[e], track);
+    click(&mut ed, ox as f32 + zones.divider + 0.5, oy as f32 + 1.0);
+    let at_divider = hits(&mut ed);
+    assert_eq!(at_divider.len(), 1, "a press on the divider previews once");
+    assert_eq!(at_divider[0].0, e);
+    assert_eq!(at_divider[0].1, track);
+    assert!(at_divider[0].2 <= 2, "the divider is the active zone's left edge: {at_divider:?}");
+    let (sx, sy) = ed.app.origin(&sa);
+    click(&mut ed, sx as f32 + (zones.divider + zones.safety) * 0.5 - label_left, sy as f32 + 1.0);
+    assert_eq!(hits(&mut ed), vec![(e, track, 64)]);
+}
+
+#[test]
 fn knob_double_click_resets() {
     use dreist_engine::binding::id;
     let Some(mut ed) = demo_editor("Presets/Hollow.geist") else { return };

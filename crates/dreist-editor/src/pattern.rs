@@ -137,6 +137,9 @@ pub struct PatternPanel {
     graph_drag: Option<(usize, usize, f32, f32)>,
     /// Layout signature of the controls column.
     rows_sig: String,
+    /// The pad name tab's held preview, while the left button is down in
+    /// its active zone: (engine, pad) to release.
+    audition: Option<(usize, usize)>,
     splitter: Option<Vec<usize>>,
 }
 
@@ -439,6 +442,21 @@ pub(crate) fn draw_selector(r: &Renderer, p: &mut Painter, c: &Ctrl) {
     }
 }
 
+/// The pad name tab's silent/velocity divider (`TrackDivider`, a 2 px wide
+/// child of the track row): a crisp 1 px line at the row's
+/// [`AuditionZones::divider`], in `TrackStyle`'s `colDivider`, over the
+/// whole row height. Its rect is the divider the hit test uses.
+pub(crate) fn draw_audition_divider(r: &Renderer, p: &mut Painter, c: &Ctrl) {
+    let h = c.rect.h as f32;
+    if c.rect.w < 1 || h < 3.0 {
+        return;
+    }
+    let col = r.styles.colour(TRACK_STYLE, "colDivider", Colour::rgba(99, 107, 112, 255)).with_alpha(0.45);
+    // A half-pixel offset keeps the 1 px line on a device pixel boundary.
+    let x = 0.5;
+    p.line(x, 0.0, x, h, col, 1.0);
+}
+
 /// Post the messages that make step (`track`, `step`) equal `d`.
 pub(crate) fn write_step(out: &mut Vec<Command>, e: usize, pat: i32, track: usize, step: usize, d: &dreist_engine::pattern::StepData) {
     let index = [e as i32, -1, -1, pat, track as i32, step as i32];
@@ -612,6 +630,98 @@ pub struct GridLayout {
     pub track_y: Vec<f32>,
     /// MultiTrack graph rows below opened tracks.
     pub graphs: Vec<GraphRow>,
+}
+
+/// The pad name tab's audition zones, in the pad header row's coordinates
+/// (the row's left edge is 0):
+///
+/// - `[tab_left, divider]`: the silent selection zone. A press selects the
+///   row's pad and never previews, even when dragged right into the active
+///   zone.
+/// - `[divider, safety]`: the active velocity preview zone. A press there
+///   selects the pad and previews it once, the velocity from the press's x.
+/// - `[safety, PadLevel]`: the right safety buffer, dead space before the
+///   pad level knob.
+///
+/// The divider is [`DIVIDER_INSET`] pixels left of the pad-name text, and
+/// the silent zone is at least [`MIN_SILENT_W`] wide so a narrow tab keeps
+/// it clickable.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AuditionZones {
+    /// The tab's left edge; the silent selection zone starts here.
+    pub tab_left: f32,
+    /// The silent zone's right edge and the active zone's left edge: where
+    /// the divider line is drawn.
+    pub divider: f32,
+    /// The active zone's right edge (inclusive); the safety buffer runs
+    /// from here to the pad level knob.
+    pub safety: f32,
+}
+
+impl AuditionZones {
+    /// The active zone's width; not positive when the tab is too narrow
+    /// for a preview.
+    pub fn active_width(&self) -> f32 {
+        (self.safety - self.divider).max(0.0)
+    }
+}
+
+/// The divider's 2 px inset from the pad-name text's left edge.
+pub(crate) const DIVIDER_INSET: f32 = 2.0;
+/// Narrowest silent selection zone, in pixels: on a tab too narrow for the
+/// label's margin the silent zone keeps this width and no preview fires.
+pub(crate) const MIN_SILENT_W: f32 = 8.0;
+/// Dead space before the pad level knob, in pixels: the right safety
+/// buffer, so a preview press never grabs the knob.
+pub(crate) const AUDITION_BUFFER: f32 = 4.0;
+/// Width of the drawn divider's control (its left edge is the boundary).
+pub(crate) const DIVIDER_W: i32 = 2;
+
+/// The audition zones of a pad header row from the pad-name label's left
+/// edge (`None` when the label is clipped or not drawn) and the `PadLevel`
+/// knob's left edge.
+pub(crate) fn audition_zones(label_left_x: Option<f32>, wheel_left_x: f32) -> AuditionZones {
+    let tab_left = 0.0;
+    let divider = label_left_x.map_or(tab_left + MIN_SILENT_W, |x| (x - DIVIDER_INSET).max(tab_left + MIN_SILENT_W));
+    AuditionZones { tab_left, divider, safety: wheel_left_x - AUDITION_BUFFER }
+}
+
+/// The velocity for a press at `x`, linearly from 1 at the active zone's
+/// left edge to 127 at its right edge (inclusive); `None` in the silent
+/// zone, in the safety buffer or with no active zone. Velocity 0 is never
+/// previewed.
+pub(crate) fn audition_velocity(x: f32, zones: &AuditionZones) -> Option<u32> {
+    if zones.active_width() <= 0.0 || x < zones.divider || x > zones.safety {
+        return None;
+    }
+    let t = ((x - zones.divider) / (zones.safety - zones.divider)).clamp(0.0, 1.0);
+    Some((1.0 + t * 126.0).round().clamp(1.0, 127.0) as u32)
+}
+
+/// Where the stock label drawing starts the pad-name text of `area`, in
+/// its row's coordinates: the label's rect offset plus its style's
+/// `realTextOffset` (the same left-aligned text rect the renderer uses).
+/// `None` when the label is not drawn (hidden, clipped to nothing or
+/// centred) and the divider must fall back to the tab's left margin.
+fn label_left_x(styles: &dreist_gui::style::StyleSheet, area: &Ctrl) -> Option<f32> {
+    if !area.visible || area.rect.w <= 0 {
+        return None;
+    }
+    let name = if !area.style.is_empty() && styles.styles.contains_key(&area.style) { area.style.as_str() } else { "ApplicationStyle" };
+    let offset = styles.float(name, "realTextOffset", 0.0);
+    match styles.h_align(name) {
+        dreist_gui::style::HAlign::Left => Some(area.rect.x as f32 + offset),
+        dreist_gui::style::HAlign::Right => Some(area.rect.x as f32 - offset),
+        dreist_gui::style::HAlign::Center => None,
+    }
+}
+
+/// The audition zones of a laid-out pad header `row` (its children placed
+/// at their real rects), from the label layout and the `PadLevel` knob.
+fn row_audition_zones(styles: &dreist_gui::style::StyleSheet, row: &Ctrl) -> Option<AuditionZones> {
+    let wheel = row.children.iter().find(|c| c.name == "PadLevel")?.rect.x as f32;
+    let label = row.children.iter().find(|c| c.name == "SelectArea").and_then(|c| label_left_x(styles, c));
+    Some(audition_zones(label, wheel))
 }
 
 impl GridLayout {
@@ -828,6 +938,12 @@ impl PatternPanel {
         if let Some(sa) = row_template.as_mut().and_then(|r| r.children.iter_mut().find(|c| c.name == "SelectArea")) {
             sa.overload = "TrackSelectArea".into();
         }
+        // The whole pad header row also takes clicks: the silent selection
+        // part of the name tab lies left of the label (and of `sync`'s
+        // `TrackDivider` child, which covers the divider's own pixels).
+        if let Some(t) = row_template.as_mut() {
+            t.overload = "TrackHeader".into();
+        }
         // The rows follow the grid's rows (`sync`), not their own fill
         // anchors (those would stretch each over the whole list).
         if let Some(t) = row_template.as_mut() {
@@ -877,6 +993,7 @@ impl PatternPanel {
             auto_ctx: None,
             graph_drag: None,
             rows_sig: String::new(),
+            audition: None,
             splitter: {
                 // The pattern editor's own splitter (the pads panel has one too).
                 let mut host = &*root;
@@ -1155,16 +1272,40 @@ impl PatternPanel {
         let open: Vec<bool> = (0..lay.tracks).map(|r| self.auto_open.contains(&(e, lay.track(r)))).collect();
         let (Some(rp), Some(t)) = (self.rows.clone(), self.row_template.clone()) else { return };
         let auto_t = self.auto_template.clone();
-        let Some(rows) = app.ctrl_mut(&rp) else { return };
-        let w = rows.rect.w;
+        let w = app.ctrl(&rp).map(|c| c.rect.w).unwrap_or(0);
         let sig = format!("{:?}{:?}{}{w}", lay.track_y, lay.graphs, lay.row_h);
-        if self.rows_sig != sig || rows.children.is_empty() {
+        let rebuild = self.rows_sig != sig || app.ctrl(&rp).is_none_or(|r| r.children.is_empty());
+        // The divider's x from the label layout, computed once here: the
+        // `TrackDivider` child's rect carries it to the drawing and the hit
+        // test. A probe row lays the template out at this row size.
+        let zones = if rebuild {
+            let mut probe = t.clone();
+            probe.set_rect(Rect::new(0, 0, w, lay.row_h as i32));
+            row_audition_zones(&app.skin.styles, &probe)
+        } else {
+            None
+        };
+        let Some(rows) = app.ctrl_mut(&rp) else { return };
+        if rebuild {
             self.rows_sig = sig;
             rows.children.clear();
             for r in 0..lay.tracks {
                 let mut row = t.clone();
                 row.set_rect(Rect::new(0, lay.row_y(r) as i32, w, lay.row_h as i32));
                 row.set_attr("trackRow", r.to_string());
+                // The divider is a child, so it draws over the row's own
+                // fill; its rect is the boundary both drawing and the hit
+                // test use.
+                if let Some(z) = zones {
+                    let mut divider = new_custom("TrackDivider", "TrackDivider", DIVIDER_W, lay.row_h as i32);
+                    divider.anchors = Default::default();
+                    divider.rect.x = z.divider.round() as i32;
+                    // Above the row's other controls (`AutomateButton`'s
+                    // rect reaches past the divider): the divider keeps its
+                    // own click.
+                    divider.zorder = row.children.iter().map(|c| c.zorder).max().unwrap_or(0) + 1;
+                    row.children.insert(0, divider);
+                }
                 rows.children.push(row);
             }
             // MultiTrack lane controls ([re:bc7b1d]).
@@ -1234,6 +1375,51 @@ impl PatternPanel {
         Some(format!("{name}: step {} to {}", step + 1, graph_value_text(model, track, lane, f)))
     }
 
+    /// The pad name tab's audition. The silent zone selects the clicked
+    /// row's pad and never previews; the active zone selects it and
+    /// previews the pad once on the press, at the press's velocity (the
+    /// Pad Grid's `e_playSound` / `e_stopSound` lifecycle). The zones
+    /// come from the row's `TrackDivider` and `PadLevel` children, the same
+    /// rects the drawing uses; `x` is local to the control at `path`.
+    fn audition_event(&mut self, app: &App, model: &mut Model, path: &[usize], overload: &str, kind: MouseKind, x: f32, out: &mut Vec<Command>) -> bool {
+        let Some(rp) = self.rows.as_ref() else { return false };
+        let Some(row) = path.get(..rp.len() + 1).and_then(|p| app.ctrl(p)) else { return false };
+        let Some(track) = row.attr("track").and_then(|t| t.parse::<usize>().ok()) else { return false };
+        // The divider child's left edge is the single boundary value: the
+        // drawing and this hit test both use it.
+        let Some(divider) = row.children.iter().find(|c| c.name == "TrackDivider").map(|c| c.rect.x as f32) else { return false };
+        let Some(wheel) = row.children.iter().find(|c| c.name == "PadLevel").map(|c| c.rect.x as f32) else { return false };
+        let zones = AuditionZones { tab_left: 0.0, divider, safety: wheel - AUDITION_BUFFER };
+        // The label and the divider report x in their own coordinates (the
+        // divider already is at its row x); the row reports row x.
+        let x = if overload == "TrackHeader" { x } else { x + app.ctrl(path).map_or(0.0, |c| c.rect.x as f32) };
+        let e = model.engine;
+        match kind {
+            MouseKind::Down => {
+                model.pad[e] = track;
+                if let Some((engine, pad)) = self.audition.take() {
+                    out.push(Command::PadRelease { engine, pad });
+                }
+                if let Some(velocity) = audition_velocity(x, &zones) {
+                    out.push(Command::PadHit { engine: e, pad: track, velocity });
+                    self.audition = Some((e, track));
+                }
+                true
+            }
+            // The press's release ends the preview, as the Pad Grid's own
+            // mouse-up does.
+            MouseKind::Up => match self.audition.take() {
+                Some((engine, pad)) => {
+                    out.push(Command::PadRelease { engine, pad });
+                    true
+                }
+                None => false,
+            },
+            // A drag keeps the press's zone: no scrubbing, no re-trigger.
+            _ => false,
+        }
+    }
+
     /// Returns true when the model changed.
     pub fn handle(&mut self, app: &mut App, model: &mut Model, ev: &UiEvent, out: &mut Vec<Command>) -> bool {
         if let Some(r) = self.auto_event(app, model, ev) {
@@ -1242,6 +1428,10 @@ impl PatternPanel {
         let e = model.engine;
         let cur = model.current_pattern(e) as i32;
         match ev {
+            // The pad name tab's silent selection / velocity preview.
+            UiEvent::Mouse { path, overload, kind, x, .. } if matches!(overload.as_str(), "TrackSelectArea" | "TrackHeader" | "TrackDivider") => {
+                self.audition_event(app, model, path, overload, *kind, *x, out)
+            }
             UiEvent::Mouse { path, overload, kind, x, y } if overload == "PatternGraph" => {
                 let (Some(gp), Some(lay)) = (self.graph.clone(), self.layout(app, model)) else { return false };
                 let Some(h) = app.ctrl(&gp).map(|c| c.rect.h as f32) else { return false };
@@ -2525,6 +2715,13 @@ impl PatternPanel {
                 self.draw_graph(model, r, p, c);
                 true
             }
+            // The name tab's silent/velocity divider: a control of its own,
+            // so it draws over the row fill and its rect is the boundary
+            // the hit test uses.
+            "TrackDivider" => {
+                draw_audition_divider(r, p, c);
+                true
+            }
             _ => false,
         }
     }
@@ -3064,6 +3261,74 @@ pub fn randomised(v: f32, amount: f32, r: f32) -> f32 {
     }
     let x = r * d.abs();
     (if d <= 0.0 { v - x } else { v + x }).clamp(0.0, 1.0)
+}
+
+#[cfg(test)]
+mod audition_tests {
+    use super::*;
+
+    #[test]
+    fn the_divider_is_inset_from_the_label_and_the_buffer_guards_the_knob() {
+        // The default row: label x 20, `PadLevel` x 112.
+        let z = audition_zones(Some(20.0), 112.0);
+        assert_eq!(z, AuditionZones { tab_left: 0.0, divider: 18.0, safety: 108.0 });
+        assert_eq!(z.divider, 20.0 - DIVIDER_INSET, "the divider is left of the text");
+        assert_eq!(z.safety, 112.0 - AUDITION_BUFFER, "the buffer runs to the knob");
+        assert_eq!(z.active_width(), 90.0);
+    }
+
+    #[test]
+    fn a_missing_label_falls_back_to_the_minimum_margin() {
+        // A clipped or hidden label: the divider keeps the silent zone
+        // clickable instead of landing on the tab's left edge.
+        assert_eq!(audition_zones(None, 112.0).divider, MIN_SILENT_W);
+        assert!(audition_zones(None, 112.0).divider >= MIN_SILENT_W);
+        // A label nearer than the minimum: the minimum wins.
+        assert_eq!(audition_zones(Some(MIN_SILENT_W + 1.0), 112.0).divider, MIN_SILENT_W);
+        assert_eq!(audition_zones(Some(MIN_SILENT_W + 4.0), 112.0).divider, MIN_SILENT_W + 2.0);
+    }
+
+    #[test]
+    fn a_tab_too_narrow_for_a_preview_has_none() {
+        // The knob's buffer reaches the divider: no active zone.
+        let divider = audition_zones(Some(20.0), 112.0).divider;
+        let z = audition_zones(Some(20.0), divider + AUDITION_BUFFER);
+        assert_eq!(z.divider, divider);
+        assert_eq!(z.active_width(), 0.0);
+        assert_eq!(audition_velocity(z.divider, &z), None);
+        assert_eq!(audition_velocity(z.safety, &z), None);
+        // The same when the knob is even nearer.
+        let near = audition_zones(Some(20.0), 10.0);
+        assert!(near.safety < near.divider);
+        assert_eq!(near.active_width(), 0.0);
+        assert_eq!(audition_velocity(10.0, &near), None);
+    }
+
+    #[test]
+    fn velocity_maps_linearly_from_one_to_127() {
+        let z = audition_zones(Some(20.0), 112.0);
+        assert_eq!(audition_velocity(z.divider, &z), Some(1));
+        assert_eq!(audition_velocity(z.safety, &z), Some(127));
+        assert_eq!(audition_velocity((z.divider + z.safety) * 0.5, &z), Some(64));
+        // The silent zone, the safety buffer and outside the tab never
+        // preview.
+        assert_eq!(audition_velocity(z.divider - 0.01, &z), None);
+        assert_eq!(audition_velocity(z.tab_left, &z), None);
+        assert_eq!(audition_velocity(z.safety + 0.01, &z), None);
+        assert_eq!(audition_velocity(z.safety + 1.0, &z), None);
+        assert_eq!(audition_velocity(-1.0, &z), None);
+        // Velocity 0 is never sent, even at the very left edge.
+        for x in [z.divider, z.divider + 0.25, z.divider + 1.0] {
+            assert!(audition_velocity(x, &z).is_some_and(|v| v >= 1));
+        }
+        // An active zone 1 px wide still spans 1..127.
+        let divider = MIN_SILENT_W + 1.0;
+        let one = audition_zones(Some(divider + DIVIDER_INSET), divider + AUDITION_BUFFER + 1.0);
+        assert_eq!(one.divider, divider);
+        assert_eq!(one.active_width(), 1.0);
+        assert_eq!(audition_velocity(one.divider, &one), Some(1));
+        assert_eq!(audition_velocity(one.safety, &one), Some(127));
+    }
 }
 
 #[cfg(test)]

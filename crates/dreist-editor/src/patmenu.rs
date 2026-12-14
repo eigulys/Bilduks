@@ -241,6 +241,8 @@ impl PatMenu {
                         self.track_menu(app, &path, model, clip, t);
                         true
                     }
+                    // The audition (silent select / velocity preview) is
+                    // the pattern panel's: it needs the row's label layout.
                     _ => false,
                 }
             }
