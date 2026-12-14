@@ -1939,6 +1939,18 @@ fn pattern_track_colour_label_tints_the_whole_row_and_header() {
         }
     }
     assert_eq!(outside, 0, "the tint stays inside the coloured row's header and lane (columns {gx}+{gw})");
+    // The labelled row's step separators are redrawn with the contrast
+    // treatment, the beat accent differs from an ordinary separator, and
+    // the unlabelled row's lines keep their stock pixels.
+    let line_x = |step: usize| gx as f32 + lay.step_x(step).round();
+    let (beat_x, step_x) = (line_x(4), line_x(5));
+    let y1 = grid_row1 as f32 + lay.row_h * 0.5;
+    assert_ne!(px(&base, beat_x, y1), px(&full, beat_x, y1), "the labelled row's beat accent is redrawn");
+    assert_ne!(px(&base, step_x, y1), px(&full, step_x, y1), "the labelled row's step separator is redrawn");
+    assert_ne!(px(&full, beat_x, y1), px(&full, step_x, y1), "the beat accent differs from an ordinary separator");
+    let y0 = gy as f32 + lay.row_y(lay.row_of(track0)) + lay.row_h * 0.5;
+    assert_eq!(px(&base, beat_x, y0), px(&full, beat_x, y0), "the unlabelled row's beat accent is unchanged");
+    assert_eq!(px(&base, step_x, y0), px(&full, step_x, y0), "the unlabelled row's step separator is unchanged");
     // Selection stays distinguishable from the label colour.
     ed.model.pad[e] = track1;
     ed.sync();

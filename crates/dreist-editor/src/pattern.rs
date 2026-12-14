@@ -709,6 +709,17 @@ pub(crate) const HEADER_MIN_LUMINANCE: f32 = 0.28;
 /// preserves hue and saturation, deepens bright labels so they stay
 /// visible on the light panel and keeps dark labels readable.
 pub(crate) const LABEL_TONE: f32 = 0.55;
+// FORK(Bilduks): colour-label grid contrast — see FORK_CHANGES.md
+/// Contrast target of an ordinary vertical step separator on a
+/// colour-labelled row.
+pub(crate) const LABEL_STEP_LINE_CONTRAST: f32 = 1.7;
+/// Contrast target of an every-fourth-column beat accent on a
+/// colour-labelled row.
+pub(crate) const LABEL_BEAT_LINE_CONTRAST: f32 = 2.6;
+/// Beat-accent stroke width on a colour-labelled row, in whole pixels.
+pub(crate) const LABEL_BEAT_LINE_WIDTH: f32 = 2.0;
+/// Selected-step outline width on a colour-labelled row.
+pub(crate) const LABEL_STEP_OUTLINE_WIDTH: f32 = 1.0;
 
 /// The audition zones of a pad header row from the pad-name label's left
 /// edge (`None` when the label is clipped or not drawn) and the `PadLevel`
@@ -2987,10 +2998,60 @@ impl PatternPanel {
     }
 
     /// WCAG contrast ratio between two opaque colours.
-    #[cfg(test)]
     fn contrast_ratio(a: Colour, b: Colour) -> f32 {
         let (x, y) = (Self::relative_luminance(a), Self::relative_luminance(b));
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    // FORK(Bilduks): colour-label grid contrast — see FORK_CHANGES.md
+    /// `base` mixed towards `ink` until it reaches `target` contrast
+    /// against `bg`; `base` itself when it already does. The result is a
+    /// precomposited opaque theme colour, not a low-alpha overlay.
+    fn contrast_colour(bg: Colour, base: Colour, ink: Colour, target: f32) -> Colour {
+        if Self::contrast_ratio(base, bg) >= target || Self::contrast_ratio(ink, bg) <= Self::contrast_ratio(base, bg) {
+            return base;
+        }
+        let (mut lo, mut hi) = (0.0f32, 1.0f32);
+        for _ in 0..16 {
+            let mid = (lo + hi) * 0.5;
+            if Self::contrast_ratio(Self::blend_colour(base, ink, mid), bg) >= target {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        Self::blend_colour(base, ink, hi)
+    }
+
+    /// The opaque grid background of a cell: the lane fill (or the
+    /// selected row's fill) under the colour-label wash, if any.
+    fn grid_cell_background(base: Colour, label: Option<Colour>) -> Colour {
+        let Some(label) = label else { return base };
+        let toned = Self::toned_label(label);
+        let wash = toned.with_alpha(LANE_LABEL_ALPHA);
+        Self::blend_colour(base, toned, wash.f_alpha())
+    }
+
+    /// The ordinary-step and beat-accent line colours for a colour-labelled
+    /// row, derived from the theme's grid `bar` towards its dark `ink` so
+    /// both meet their contrast target against the row's darker (harder)
+    /// cell background.
+    #[allow(clippy::too_many_arguments)]
+    fn labelled_grid_lines(label: Colour, fill: Colour, alt: Colour, selected: bool, selected_fill: Colour, bar: Colour, ink: Colour) -> (Colour, Colour) {
+        let bg = if selected {
+            Self::grid_cell_background(selected_fill, Some(label))
+        } else {
+            let a = Self::grid_cell_background(fill, Some(label));
+            let b = Self::grid_cell_background(alt, Some(label));
+            if Self::relative_luminance(a) <= Self::relative_luminance(b) { a } else { b }
+        };
+        (Self::contrast_colour(bg, bar, ink, LABEL_STEP_LINE_CONTRAST), Self::contrast_colour(bg, bar, ink, LABEL_BEAT_LINE_CONTRAST))
+    }
+
+    /// A vertical grid line of `width` whole pixels at `step_x`, snapped to
+    /// a whole-pixel left edge so it stays crisp at integer scales.
+    fn vertical_line_rect(step_x: f32, y0: f32, y1: f32, width: f32) -> RectF {
+        RectF::new(step_x.round(), y0, width.max(1.0), (y1 - y0).max(0.0))
     }
 
     /// The header row's opaque label wash: `label` over `base` at `alpha`,
@@ -3069,9 +3130,11 @@ impl PatternPanel {
         }
         // Selected track row.
         let sel = model.pad[e];
-        if sel >= lay.first_track && sel < lay.first_track + lay.tracks {
-            let y = lay.row_y(lay.row_of(sel));
-            p.fill_rect(RectF::new(0.0, y, w, lay.row_h), s.colour(BACK_STYLE, "colSelectedTrack", pink));
+        let sel_row = (sel >= lay.first_track && sel < lay.first_track + lay.tracks).then(|| lay.row_of(sel));
+        let selected_fill = s.colour(BACK_STYLE, "colSelectedTrack", pink);
+        if let Some(row) = sel_row {
+            let y = lay.row_y(row);
+            p.fill_rect(RectF::new(0.0, y, w, lay.row_h), selected_fill);
         }
         // FORK(Bilduks): colour-label row wash — see FORK_CHANGES.md
         // The stored pad colour label tints the row's whole lane: translucent
@@ -3081,6 +3144,48 @@ impl PatternPanel {
         for row in 0..lay.tracks {
             let Some(label) = Self::pad_label_colour(model, e, lay.track(row)) else { continue };
             p.fill_rect(RectF::new(0.0, lay.row_y(row), w, lay.row_h), Self::toned_label(label).with_alpha(LANE_LABEL_ALPHA));
+        }
+        // Grid lines: the ordinary step separators and the every-fourth
+        // beat accents sit under the play column, steps and overlays.
+        let step_col = s.colour(TRACK_STYLE, "colStep", Colour::BLACK);
+        let selected_col = s.colour(TRACK_STYLE, "colSelected", pink);
+        let overlay = s.colour(TRACK_STYLE, "colOverlay", pink);
+        let bar = s.colour(BACK_STYLE, "colGridBar", pink);
+        let beat = s.colour(BACK_STYLE, "colGridBeat", pink);
+        // Every 4th track's top line in full `colGridBar` (the original
+        // counts its track rows in pad order).
+        for row in 0..lay.tracks {
+            for (i, y) in [lay.row_y(row), lay.row_y(row) + lay.row_h].into_iter().enumerate() {
+                let y = y.round() - 0.5;
+                let group = i == 0 && (lay.track(row) + 1).is_multiple_of(4);
+                p.line(0.0, y, w, y, if group { bar } else { bar.with_alpha(bar.f_alpha() * 0.35) }, 1.0);
+            }
+        }
+        // MultiTrack graph rows.
+        for gr in &lay.graphs {
+            self.draw_lane(r, p, &pat, &lay, gr.track, gr.lane, gr.y, w, gr.h);
+        }
+        // Vertical step separators and beat accents. Unlabelled rows keep
+        // the stock lines; a labelled row gets its own contrast-derived
+        // lines just below.
+        for st in lay.first_step..=lay.step_range().end {
+            let beats = st % 4 == 0 || st == lay.steps;
+            let col = if beats { bar } else { beat };
+            p.fill_rect(Self::vertical_line_rect(lay.step_x(st), 0.0, h, 1.0), col);
+        }
+        // FORK(Bilduks): colour-label grid contrast — see FORK_CHANGES.md
+        // A labelled row gets opaque, theme-derived step lines with a
+        // stronger, wider beat accent; the row's darkest washed cell is the
+        // contrast reference. They stay inside the row's bounds.
+        for row in 0..lay.tracks {
+            let Some(label) = Self::pad_label_colour(model, e, lay.track(row)) else { continue };
+            let (regular, accent) = Self::labelled_grid_lines(label, fill, alt, sel_row == Some(row), selected_fill, bar, step_col);
+            let (y0, y1) = (lay.row_y(row), lay.row_y(row) + lay.row_h);
+            for st in lay.first_step..=lay.step_range().end {
+                let beats = st % 4 == 0 || st == lay.steps;
+                let (col, width) = if beats { (accent, LABEL_BEAT_LINE_WIDTH) } else { (regular, 1.0) };
+                p.fill_rect(Self::vertical_line_rect(lay.step_x(st), y0, y1, width), col);
+            }
         }
         // Playback position (per-track step when tracks wrap); stopped,
         // the column stays on the first step as in the original.
@@ -3096,11 +3201,9 @@ impl PatternPanel {
             }
         }
         // Steps.
-        let step_col = s.colour(TRACK_STYLE, "colStep", Colour::BLACK);
-        let selected_col = s.colour(TRACK_STYLE, "colSelected", pink);
-        let overlay = s.colour(TRACK_STYLE, "colOverlay", pink);
         for row in 0..lay.tracks {
             let Some(t) = pat.tracks.get(lay.track(row)) else { continue };
+            let labelled = Self::pad_label_colour(model, e, lay.track(row)).is_some();
             for (st, step) in t.steps.iter().enumerate().take(lay.steps) {
                 if !step.on || !lay.step_range().contains(&st) {
                     continue;
@@ -3119,8 +3222,18 @@ impl PatternPanel {
                 };
                 let vel = step.lanes[lane::VELOCITY].clamp(0.0, 1.0);
                 let radius = if a.h * 0.5 < 2.0 { (a.h * 0.25).floor().max(0.0) } else { 2.0 };
-                let col = if self.selection.contains(&(lay.track(row), st)) { selected_col } else { step_col };
-                p.fill_rounded(a, radius, [true; 4], col.with_alpha(vel * 0.85 + 0.15));
+                let selected = self.selection.contains(&(lay.track(row), st));
+                let col = if selected { selected_col } else { step_col };
+                let alpha = vel * 0.85 + 0.15;
+                p.fill_rounded(a, radius, [true; 4], col.with_alpha(alpha));
+                // FORK(Bilduks): colour-label grid contrast — see FORK_CHANGES.md
+                // A selected step uses the light `colSelected`; on a
+                // labelled row it gets a restrained theme-ink outline so
+                // it stays readable on every tint. Unlabelled rows keep
+                // their existing step drawing.
+                if labelled && selected {
+                    p.stroke_rounded(a, radius, [true; 4], step_col.with_alpha(alpha), LABEL_STEP_OUTLINE_WIDTH);
+                }
             }
             // Beyond the track length (while a marker is dragged: the
             // length the release would set).
@@ -3150,27 +3263,6 @@ impl PatternPanel {
             let x1 = lay.step_x(s0.max(s1) + 1);
             p.fill_rect(RectF::new(x0, r0, x1 - x0, r1 - r0), sel.with_alpha(0.15));
             p.stroke_rect(RectF::new(x0, r0, x1 - x0, r1 - r0), sel, 1.0);
-        }
-        // Grid lines.
-        let bar = s.colour(BACK_STYLE, "colGridBar", pink);
-        let beat = s.colour(BACK_STYLE, "colGridBeat", pink);
-        // Every 4th track's top line in full `colGridBar` (the original
-        // counts its track rows in pad order).
-        for row in 0..lay.tracks {
-            for (i, y) in [lay.row_y(row), lay.row_y(row) + lay.row_h].into_iter().enumerate() {
-                let y = y.round() - 0.5;
-                let group = i == 0 && (lay.track(row) + 1).is_multiple_of(4);
-                p.line(0.0, y, w, y, if group { bar } else { bar.with_alpha(bar.f_alpha() * 0.35) }, 1.0);
-            }
-        }
-        // MultiTrack graph rows.
-        for gr in &lay.graphs {
-            self.draw_lane(r, p, &pat, &lay, gr.track, gr.lane, gr.y, w, gr.h);
-        }
-        for st in lay.first_step..=lay.step_range().end {
-            let x = lay.step_x(st).round() + 0.5;
-            let col = if st % 4 == 0 || st == lay.steps { bar } else { beat };
-            p.line(x, 0.0, x, h, col, 1.0);
         }
         // Pattern power off.
         if !model.pattern_power(e) {
@@ -3715,6 +3807,65 @@ mod colour_label_tests {
                 [v[0].0, v[1].0, v[2].0]
             };
             assert_eq!(order(toned), order(label), "{hex} changes hue");
+        }
+    }
+
+    #[test]
+    fn labelled_row_grid_lines_meet_their_contrast_targets() {
+        let fill = Colour::rgba(237, 241, 243, 255);
+        let alt = Colour::rgba(216, 223, 227, 255);
+        let selected_fill = Colour::rgba(216, 223, 227, 255);
+        let bar = Colour::rgba(184, 188, 190, 255);
+        let ink = Colour::rgba(37, 42, 44, 255);
+        for (hex, label) in menu_colours() {
+            for selected in [false, true] {
+                let (regular, accent) = PatternPanel::labelled_grid_lines(label, fill, alt, selected, selected_fill, bar, ink);
+                let bg = if selected {
+                    PatternPanel::grid_cell_background(selected_fill, Some(label))
+                } else {
+                    let a = PatternPanel::grid_cell_background(fill, Some(label));
+                    let b = PatternPanel::grid_cell_background(alt, Some(label));
+                    if PatternPanel::relative_luminance(a) <= PatternPanel::relative_luminance(b) { a } else { b }
+                };
+                let r = PatternPanel::contrast_ratio(regular, bg);
+                let b = PatternPanel::contrast_ratio(accent, bg);
+                assert!(r >= LABEL_STEP_LINE_CONTRAST - 0.02, "{hex} selected={selected}: regular line contrast {r:.2}");
+                assert!(b >= LABEL_BEAT_LINE_CONTRAST - 0.02, "{hex} selected={selected}: beat accent contrast {b:.2}");
+                assert!(b > r, "{hex} selected={selected}: beat accent {b:.2} must beat regular {r:.2}");
+                assert_eq!((regular.a, accent.a), (255, 255), "{hex}: the lines are precomposited opaque colours");
+            }
+        }
+    }
+
+    #[test]
+    fn active_steps_keep_contrast_on_labelled_rows() {
+        let fill = Colour::rgba(237, 241, 243, 255);
+        let alt = Colour::rgba(216, 223, 227, 255);
+        let selected_fill = Colour::rgba(216, 223, 227, 255);
+        let ink = Colour::rgba(37, 42, 44, 255);
+        for (hex, label) in menu_colours() {
+            for (name, base) in [("fill", fill), ("alt", alt), ("selected", selected_fill)] {
+                let bg = PatternPanel::grid_cell_background(base, Some(label));
+                let ratio = PatternPanel::contrast_ratio(ink, bg);
+                assert!(ratio >= 4.5, "{hex} on {name}: active step ink contrast {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn grid_line_rects_are_pixel_aligned() {
+        assert_eq!((PatternPanel::vertical_line_rect(0.49, 4.0, 20.0, 1.0).x, PatternPanel::vertical_line_rect(0.49, 4.0, 20.0, 1.0).w), (0.0, 1.0));
+        assert_eq!((PatternPanel::vertical_line_rect(0.51, 4.0, 20.0, 1.0).x, PatternPanel::vertical_line_rect(0.51, 4.0, 20.0, 1.0).w), (1.0, 1.0));
+        let regular = PatternPanel::vertical_line_rect(12.4, 4.0, 20.0, 1.0);
+        let beat = PatternPanel::vertical_line_rect(12.4, 4.0, 20.0, LABEL_BEAT_LINE_WIDTH);
+        assert_eq!((regular.x, regular.y, regular.w, regular.h), (12.0, 4.0, 1.0, 16.0));
+        assert_eq!((beat.x, beat.w), (12.0, 2.0));
+        assert_eq!(regular.x.fract(), 0.0);
+        assert_eq!(beat.x.fract(), 0.0);
+        // The ordinary 1 px line keeps the stock line's pixel position.
+        for sx in [0.0f32, 0.49, 0.51, 12.5, 50.9] {
+            let stock = PatternPanel::vertical_line_rect(sx, 0.0, 10.0, 1.0);
+            assert_eq!(stock.x, sx.round() + 0.5 - 0.5, "x {sx}");
         }
     }
 }
