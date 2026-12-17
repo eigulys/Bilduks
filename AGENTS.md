@@ -16,15 +16,18 @@ dreist-commons, Dreist specifics here.
 - Nothing may come to the front while the desktop is in use: tests and harnesses set
   `DREIST_BACKGROUND_GUI=1`, apps start with `open -g`.
 - Branches: `feature/<name>` (one worktree each, in `.claude/worktrees/<name>`) -> pull request into
-  `dev` (squash only; the PR title is the Conventional Commit; checks green) -> release pull request `dev` -> `main` (merge commit). The
-  merge releases: version from the commits (`Release-As: X.Y.Z` overrides), tag, build, GitHub
-  release and a follow-up changelog / version pull request into `dev` happen on their own; never
-  tag or bump by hand. `commons` must be at a dreist-commons release tag (CONTRIBUTING.md).
+  `main` (squash only; the PR title is the Conventional Commit; checks green). A person releases by
+  hand: *Release on main* `workflow_dispatch` with main's tip, `dry_run` (no tag, no publication) by
+  default, `release_as` overrides the version; the run computes the version and creates the tag —
+  never tag or bump by hand. `commons` must be at a release tag of the repository `.gitmodules`
+  names; release commons first (CONTRIBUTING.md).
 - Pull requests: a draft while longer work is in progress, marked ready once its testing is done; short
   work goes from a local branch straight to a ready pull request.
 - After any code change here or in commons, rebuild and reinstall the VST3
   (`scripts/build.sh --install`, or copy `target/bundled/Dreist.vst3` to
-  `~/Library/Audio/Plug-Ins/VST3`) and say which commit is installed.
+  `~/Library/Audio/Plug-Ins/VST3`; on Windows `scripts/build-windows.sh` then
+  `target/bundled/install.ps1`, which needs administrator rights for `Program Files`) and say which
+  commit is installed.
 
 ## Crates
 
@@ -44,9 +47,10 @@ dreist-commons, Dreist specifics here.
 chains and pattern / swing templates (bundled).
 
 Security alerts: check the open code scanning and Dependabot alerts at the start and end of any
-work here (`gh api repos/koeves/dreist/code-scanning/alerts?state=open`, same for
-`dependabot/alerts`); fix real findings through an issue and a PR, dismiss false positives
-with the reason.
+work here (`gh api repos/eigulys/Bilduks/code-scanning/alerts?state=open`, same for
+`dependabot/alerts`, and the same pair for `eigulys/dreist-commons`); a repository without access
+or without that alert type returns an error — record the error, never an empty list. Fix real
+findings through an issue and a PR, dismiss false positives with the reason.
 
 ## Docs
 
@@ -74,8 +78,8 @@ with the reason.
     commons/tools/smoke.sh Dreist     # built bundles: plugins load and activate, the app starts and quits (xvfb-run on Linux)
 
 The UI regression suite (`crates/dreist-editor/src/ui_regress.rs`, commons `dreist_gui::uicheck`) runs on
-non-draft pull requests (`ui.yml`). `platforms.yml` builds, runs the suite and smoke-tests the bundles on
-every released system for pull requests into main.
+non-draft pull requests (`ui.yml`). `platforms.yml` builds, runs the suite and smoke-tests the bundles:
+Windows on this fork's pull requests into main, every released system by hand and in the release.
 
 Debug runs of the standalone (`dreist_engine::diag`; README "Debug runs") drive playback tests
 without clicking: `dreist --debug --debug-json --play <project> --until-end --fail-on-late 0`.
