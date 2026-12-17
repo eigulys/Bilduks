@@ -6649,7 +6649,9 @@ fn graph_knob_mouse_starts_at_the_visible_value() {
 fn multitrack_synthetic_frames() {
     use dreist_gui::tiny_skia::IntRect;
     use dreist_testkit::{Golden, fnv_bytes};
-    let mut golden = Golden::open("automation");
+    // Both Linux runners agree on all 16 frames. Six scaled open
+    // frames rasterise differently on Windows. Keep exact checks on both.
+    let mut golden = Golden::open(if cfg!(target_os = "linux") { "automation-linux" } else { "automation" });
     let mut count = 0;
     for (w, h) in [dreist_gui::app::MIN_WINDOW, (1400, 850)] {
         let mut ed = synthetic_pattern_editor();
