@@ -351,7 +351,7 @@ impl Editor {
             t.sync(&mut self.app, self.model.utility_tab);
         }
         if let Some(p) = &mut self.pattern {
-            p.sync(&mut self.app, &self.model);
+            p.sync(&mut self.app, &mut self.model);
         }
         self.inspector.sync(&mut self.app, &self.model);
         self.inspector.learn_buttons(&mut self.app, &self.model, self.learn.active);
@@ -441,7 +441,8 @@ impl Editor {
         // Settle the pad-header hover cue with the pointer before drawing
         // (a hover move the events did not cover still clears it).
         self.sync_hover();
-        if let Some(pp) = &self.pattern {
+        if let Some(pp) = &mut self.pattern {
+            pp.finish_graph_gesture(&mut self.app);
             pp.begin_frame();
         }
         let d = drawer!(self);

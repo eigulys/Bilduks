@@ -90,7 +90,7 @@ pub struct PatternPanel {
     lane_menu: Vec<LaneItem>,
     /// Lane values when a graph knob started moving (copied),
     /// the knob, and the last offset.
-    graph_snap: Option<(String, Vec<f32>, f32)>,
+    graph_snap: Option<GraphGesture>,
     rng: u32,
     /// Selected steps (track, step) and the rubber band being dragged.
     pub(crate) selection: std::collections::BTreeSet<(usize, usize)>,
@@ -125,10 +125,6 @@ pub struct PatternPanel {
     /// `PatternEditorViewMode` "MultiTrack" (inline graph lanes under each
     /// opened track) or "SingleGraph" (toolbar View: one global graph).
     pub multi: bool,
-    /// MultiTrack lanes per (engine, track) ([re:b8d7a4])
-    /// and the tracks whose automation is open ([re:a42ffd]).
-    auto_lanes: std::collections::HashMap<(usize, usize), Vec<usize>>,
-    auto_open: std::collections::HashSet<(usize, usize)>,
     /// `AutomationControls.skin` for MultiTrack lane rows.
     auto_template: Option<Ctrl>,
     /// Lane slot whose GraphCombo menu is open: (track, slot).
@@ -160,11 +156,81 @@ impl PatternPanel {
     /// not taken for it.
     pub(crate) fn menu_dismissed(&mut self) {
         self.lane_menu.clear();
+        self.auto_ctx = None;
         self.graph_menu = None;
         self.event_menu = None;
         self.toolbar_menu = None;
         self.swing_menu = None;
         self.swing_knob_menu = false;
+    }
+}
+
+// FORK(Bilduks): graph knob gestures — see FORK_CHANGES.md
+struct GraphGesture {
+    target: (usize, usize, usize, usize),
+    name: String,
+    path: Vec<usize>,
+    values: Vec<f32>,
+    offset: f32,
+}
+
+fn sync_graph_knobs(row: &mut Ctrl, pat: &PatternData, track: usize, lane: usize, active: Option<&str>) {
+    for name in ["ScaleKnob", "CompKnob", "RandKnob", "VarianceKnob"] {
+        if active == Some(name) {
+            continue;
+        }
+        if let Some(knob) = row.find_mut(name) {
+            knob.value = if name == "VarianceKnob" { pat.tracks.get(track).and_then(|t| t.rand.get(lane)).copied().filter(|v| v.is_finite()).unwrap_or(0.5).clamp(0.0, 1.0) } else { 0.5 };
+        }
+    }
+}
+
+// FORK(Bilduks): per-pattern automation views — see FORK_CHANGES.md
+/// Ordered slots [re:b8d7a4] and disclosure [re:a42ffd]. Storing these
+/// on StepPattern lets whole-pattern operations, XML and history carry
+/// empty lanes too, without creating any musical track or step.
+#[derive(Default, Debug, PartialEq)]
+pub(crate) struct LaneView {
+    pub open: bool,
+    pub lanes: Vec<usize>,
+}
+
+impl LaneView {
+    pub(crate) fn read(model: &Model, track: usize) -> Self {
+        let e = model.engine;
+        Self::from_pattern(model.pattern_node(e, model.current_pattern(e)), track)
+    }
+
+    fn from_pattern(pat: Option<&dreist_formats::Node>, track: usize) -> Self {
+        let Some(value) = pat.and_then(|n| n.attr(&format!("BilduksLanes{track}"))) else { return Self::default() };
+        let mut fields = value.split(',');
+        let open = fields.next() == Some("1");
+        let mut lanes = Vec::new();
+        for lane in fields.filter_map(dreist_formats::params::step_lane_index) {
+            if !lanes.contains(&lane) {
+                lanes.push(lane);
+            }
+        }
+        Self { open: open && !lanes.is_empty(), lanes }
+    }
+
+    pub(crate) fn save(&self, model: &mut Model, track: usize) {
+        let e = model.engine;
+        let cur = model.current_pattern(e);
+        let pat = model.engine_mut(e).child_mut_or_insert("StepPattern", &format!("StepPattern{cur}"));
+        let key = format!("BilduksLanes{track}");
+        if self.lanes.is_empty() {
+            pat.attrs.retain(|(k, _)| k != &key);
+            return;
+        }
+        let mut value = String::from(if self.open { "1" } else { "0" });
+        for &l in &self.lanes {
+            if let Some(name) = dreist_formats::params::step_lane_name(l) {
+                value.push(',');
+                value.push_str(name);
+            }
+        }
+        pat.set(&key, value);
     }
 }
 
@@ -486,6 +552,17 @@ pub(crate) fn write_step(out: &mut Vec<Command>, e: usize, pat: i32, track: usiz
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum MultiScroll {
+    #[default]
+    Top,
+    Row {
+        row: usize,
+        inset: usize,
+    },
+    Bottom,
+}
+
 /// Pattern editor view: horizontal zoom (steps magnified ×h_zoom), row
 /// height multiplier, and the first visible step / row.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -494,6 +571,8 @@ pub struct PatternView {
     pub v_zoom: f32,
     pub h_scroll: usize,
     pub v_scroll: usize,
+    /// MultiTrack keeps a row and pixel inset across geometry changes.
+    pub multi_scroll: MultiScroll,
     /// Lane shown in the graph view ([re:0e63fa]).
     pub lane: usize,
     /// Toolbar "Drag Edits..." lane ([re:60eade]).
@@ -502,7 +581,7 @@ pub struct PatternView {
 
 impl Default for PatternView {
     fn default() -> Self {
-        PatternView { h_zoom: 1, v_zoom: 1.0, h_scroll: 0, v_scroll: 0, lane: 0, drag_lane: 0 }
+        PatternView { h_zoom: 1, v_zoom: 1.0, h_scroll: 0, v_scroll: 0, multi_scroll: MultiScroll::Top, lane: 0, drag_lane: 0 }
     }
 }
 
@@ -644,6 +723,10 @@ pub struct GridLayout {
     pub track_y: Vec<f32>,
     /// MultiTrack graph rows below opened tracks.
     pub graphs: Vec<GraphRow>,
+    /// Cumulative heights including a sentinel at the end of the bank.
+    tops: Vec<usize>,
+    offset: usize,
+    max_offset: usize,
 }
 
 /// The pad name tab's audition zones, in the pad header row's coordinates
@@ -777,6 +860,12 @@ fn header_audition_zones(row: &Ctrl) -> Option<AuditionZones> {
     Some(AuditionZones { tab_left: 0.0, divider, safety: wheel - AUDITION_BUFFER })
 }
 
+/// Keep the damaged columns and the painted playhead on the same step.
+pub(crate) fn play_column(pat: &PatternData, track: usize, pos: Option<u32>) -> usize {
+    let length = pat.tracks.get(track).map(|t| t.length.max(1)).unwrap_or(pat.steps).max(1);
+    (pos.unwrap_or(0) % length) as usize
+}
+
 impl GridLayout {
     pub fn compute(model: &Model, pat: &PatternData, w: i32, h: i32) -> GridLayout {
         let view = model.pattern_view[model.engine];
@@ -793,9 +882,25 @@ impl GridLayout {
         // Rows stack bottom-up: the bank's first pad is the bottom row
         // ([re:3fa719] [re:a0c126]).
         let first_track = first + count - rows_fit - first_row;
-        GridLayout { first_track, tracks: rows_fit, total_tracks: count, first_row, row_h, step_w, steps, first_step, visible_steps, track_y, graphs: Vec::new() }
+        GridLayout {
+            first_track,
+            tracks: rows_fit,
+            total_tracks: count,
+            first_row,
+            row_h,
+            step_w,
+            steps,
+            first_step,
+            visible_steps,
+            track_y,
+            graphs: Vec::new(),
+            tops: Vec::new(),
+            offset: first_row,
+            max_offset: count - rows_fit,
+        }
     }
 
+    // FORK(Bilduks): pixel scrolling — see FORK_CHANGES.md
     /// MultiTrack layout (track dimensions [re:b32367]): each opened
     /// track is followed by one graph row per lane, max(2·row height, 75)
     /// px high, the last lane nearest the track ([re:df544e]); rows start
@@ -805,35 +910,67 @@ impl GridLayout {
         let view = model.pattern_view[model.engine];
         let (first, count) = model.visible_pads();
         let graph_h = (lay.row_h * 2.0).max(75.0).floor();
-        // Scrolling stops once the last track's rows reach the bottom.
-        let (mut below, mut last_first) = (0.0f32, 0);
         let top = first + count - 1;
-        for r in (0..count).rev() {
-            below += lay.row_h + lanes_of(top - r).len() as f32 * graph_h;
-            if below > h as f32 {
-                last_first = r + 1;
-                break;
-            }
+        let mut lanes = Vec::with_capacity(count);
+        let mut total = 0;
+        for t in (first..=top).rev() {
+            lay.tops.push(total);
+            let row = lanes_of(t);
+            total += lay.row_h as usize + row.len() * graph_h as usize;
+            lanes.push(row);
         }
-        let first_row = view.v_scroll.min(last_first.min(count.saturating_sub(1)));
-        let (mut y, mut track_y, mut graphs) = (0.0f32, Vec::new(), Vec::new());
-        for t in (first..=top - first_row).rev() {
-            if y >= h as f32 && !track_y.is_empty() {
+        lay.tops.push(total);
+        lay.max_offset = total.saturating_sub(h.max(1) as usize);
+        lay.offset = match view.multi_scroll {
+            MultiScroll::Top => 0,
+            MultiScroll::Bottom => lay.max_offset,
+            MultiScroll::Row { row, inset } => {
+                let row = row.min(count - 1);
+                (lay.tops[row] + inset.min(lay.tops[row + 1] - lay.tops[row] - 1)).min(lay.max_offset)
+            }
+        };
+        lay.first_row = lay.tops.partition_point(|&y| y <= lay.offset) - 1;
+        lay.track_y.clear();
+        for (r, row) in lanes.into_iter().enumerate().skip(lay.first_row) {
+            let mut y = lay.tops[r] as f32 - lay.offset as f32;
+            if y >= h.max(1) as f32 {
                 break;
             }
-            track_y.push(y);
+            // Keep the owning track even when only a slice of a graph is visible.
+            lay.track_y.push(y);
             y += lay.row_h;
-            for (slot, lane) in lanes_of(t).into_iter().enumerate().rev() {
-                graphs.push(GraphRow { track: t, slot, lane, y, h: graph_h });
+            for (slot, lane) in row.into_iter().enumerate().rev() {
+                if y >= h as f32 {
+                    break;
+                }
+                if y + graph_h > 0.0 {
+                    lay.graphs.push(GraphRow { track: top - r, slot, lane, y, h: graph_h });
+                }
                 y += graph_h;
             }
         }
-        lay.tracks = track_y.len().max(1);
-        lay.first_track = top - first_row + 1 - lay.tracks;
-        lay.first_row = first_row;
-        lay.track_y = if track_y.is_empty() { vec![0.0] } else { track_y };
-        lay.graphs = graphs;
+        lay.tracks = lay.track_y.len();
+        lay.first_track = top + 1 - lay.first_row - lay.tracks;
         lay
+    }
+
+    fn anchor(&self, offset: usize) -> MultiScroll {
+        if offset == 0 {
+            return MultiScroll::Top;
+        }
+        if offset >= self.max_offset {
+            return MultiScroll::Bottom;
+        }
+        let row = self.tops.partition_point(|&y| y <= offset) - 1;
+        MultiScroll::Row { row, inset: offset - self.tops[row] }
+    }
+
+    fn scroll_to(&self, view: &mut PatternView, offset: usize) {
+        if self.tops.is_empty() {
+            view.v_scroll = offset.min(self.max_offset);
+        } else {
+            view.multi_scroll = self.anchor(offset.min(self.max_offset));
+        }
     }
 
     /// The track drawn in visible row `row` (rows count from the top).
@@ -1040,8 +1177,6 @@ impl PatternPanel {
             import_guru_swing: false,
             swing_knob_menu: false,
             multi: crate::options::Options::load().string("PatternEditorViewMode", "MultiTrack") != "SingleGraph",
-            auto_lanes: Default::default(),
-            auto_open: Default::default(),
             auto_template,
             auto_ctx: None,
             graph_drag: None,
@@ -1323,16 +1458,15 @@ impl PatternPanel {
     }
 
     fn layout_of(&self, model: &Model, pat: &PatternData, w: i32, h: i32) -> GridLayout {
-        let e = model.engine;
-        if self.multi { GridLayout::compute_multi(model, pat, w, h, &|t| self.lanes(e, t)) } else { GridLayout::compute(model, pat, w, h) }
-    }
-
-    /// Lanes shown under track `t` (none unless its automation is open).
-    fn lanes(&self, e: usize, t: usize) -> Vec<usize> {
-        if !self.auto_open.contains(&(e, t)) {
-            return Vec::new();
+        if !self.multi {
+            return GridLayout::compute(model, pat, w, h);
         }
-        self.auto_lanes.get(&(e, t)).cloned().unwrap_or_else(|| vec![0])
+        let e = model.engine;
+        let node = model.pattern_node(e, model.current_pattern(e));
+        GridLayout::compute_multi(model, pat, w, h, &|t| {
+            let view = LaneView::from_pattern(node, t);
+            if view.open { view.lanes } else { Vec::new() }
+        })
     }
 
     /// Switch MultiTrack (`multi`) / SingleGraph and save the option.
@@ -1355,11 +1489,19 @@ impl PatternPanel {
         sp.layout_splitter();
     }
 
-    pub fn sync(&mut self, app: &mut App, model: &Model) {
+    pub fn sync(&mut self, app: &mut App, model: &mut Model) {
         layout_toolbar(app, &self.named, &self.toolbar);
+        if !app.pressing() {
+            self.graph_snap = None;
+        }
         let e = model.engine;
         let cur = model.current_pattern(e);
         let pat = model.pattern(e, cur);
+        let active = |track, lane| self.graph_snap.as_ref().filter(|g| g.target == (e, cur, track, lane)).map(|g| g.name.as_str());
+        if let Some(row) = app.root.find_mut("SingleAutoControl") {
+            let (track, lane) = (model.pad[e], model.pattern_view[e].lane);
+            sync_graph_knobs(row, &pat, track, lane, active(track, lane));
+        }
         // Toolbar values.
         let named = &self.named;
         let set = |app: &mut App, name: &'static str, f: &dyn Fn(&mut Ctrl)| {
@@ -1401,12 +1543,21 @@ impl PatternPanel {
         if let Some(sp) = &self.selectors {
             sync_selectors(app, model, sp);
         }
+        self.apply_view(app);
         // Track rows.
         let Some(g) = self.grid.as_ref().and_then(|g| app.ctrl(g)) else { return };
         let lay = self.layout_of(model, &pat, g.rect.w, g.rect.h);
         // Scroll bars: visible fraction and position.
-        let vfrac = lay.tracks as f32 / lay.total_tracks as f32;
-        let vpos = if lay.total_tracks > lay.tracks { lay.first_row as f32 / (lay.total_tracks - lay.tracks) as f32 } else { 0.0 };
+        let vfrac = if self.multi {
+            let total = lay.tops[lay.total_tracks];
+            (total - lay.max_offset) as f32 / total as f32
+        } else {
+            lay.tracks as f32 / lay.total_tracks as f32
+        };
+        let vpos = lay.offset as f32 / lay.max_offset.max(1) as f32;
+        if !self.multi || lay.max_offset > 0 {
+            lay.scroll_to(&mut model.pattern_view[e], lay.offset);
+        }
         let hfrac = lay.visible_steps as f32 / lay.steps as f32;
         let hpos = if lay.steps > lay.visible_steps { lay.first_step as f32 / (lay.steps - lay.visible_steps) as f32 } else { 0.0 };
         set(app, "VScrollBar", &|c| {
@@ -1425,8 +1576,7 @@ impl PatternPanel {
         let gains: Vec<f32> = (0..lay.tracks).map(|r| model.pad_gain(e, lay.track(r))).collect();
         let multi = self.multi;
         set(app, "View", &|c| c.on = !multi);
-        self.apply_view(app);
-        let open: Vec<bool> = (0..lay.tracks).map(|r| self.auto_open.contains(&(e, lay.track(r)))).collect();
+        let node = model.pattern_node(e, cur);
         let (Some(rp), Some(t)) = (self.rows.clone(), self.row_template.clone()) else { return };
         let auto_t = self.auto_template.clone();
         let w = app.ctrl(&rp).map(|c| c.rect.w).unwrap_or(0);
@@ -1442,6 +1592,11 @@ impl PatternPanel {
         } else {
             None
         };
+        if rebuild {
+            for path in self.grid.iter().chain(std::iter::once(&rp)) {
+                app.invalidate_rect(app.abs_rect(path));
+            }
+        }
         let Some(rows) = app.ctrl_mut(&rp) else { return };
         if rebuild {
             self.rows_sig = sig;
@@ -1491,20 +1646,34 @@ impl PatternPanel {
             }
             // MultiTrack lane controls ([re:bc7b1d]).
             if let Some(at) = &auto_t {
-                for g in &lay.graphs {
+                for (i, g) in lay.graphs.iter().enumerate() {
                     let mut c = at.clone();
                     c.set_rect(Rect::new(0, g.y as i32, w, g.h as i32));
                     c.set_attr("autoTrack", g.track.to_string());
                     c.set_attr("autoSlot", g.slot.to_string());
+                    c.set_attr("autoLane", g.lane.to_string());
+                    let mut tint = new_custom("TrackColourTint", "TrackColourTint", w, g.h as i32);
+                    tint.anchors = Default::default();
+                    tint.zorder = -1;
+                    tint.passive = true;
+                    tint.set_attr("track", g.track.to_string());
+                    c.children.insert(0, tint);
+                    if i > 0 && lay.graphs[i - 1].track == g.track {
+                        let mut rule = new_custom("LaneRule", "LaneRule", w, 1);
+                        rule.anchors = Default::default();
+                        rule.zorder = 1;
+                        rule.passive = true;
+                        c.children.push(rule);
+                    }
                     rows.children.push(c);
                 }
             }
         }
         for row in rows.children.iter_mut() {
-            if row.attr("autoTrack").is_some() {
-                let lane =
-                    lay.graphs.iter().find(|g| Some(g.track.to_string().as_str()) == row.attr("autoTrack") && Some(g.slot.to_string().as_str()) == row.attr("autoSlot")).map(|g| g.lane).unwrap_or(0);
-                let sel_track = row.attr("autoTrack").and_then(|v| v.parse::<usize>().ok()) == Some(selected);
+            if let Some(track) = row.attr("autoTrack").and_then(|t| t.parse::<usize>().ok()) {
+                let Some(lane) = row.attr("autoLane").and_then(|v| v.parse().ok()) else { continue };
+                let sel_track = track == selected;
+                sync_graph_knobs(row, &pat, track, lane, active(track, lane));
                 if let Some(c) = row.find_mut("GraphCombo") {
                     c.text = lane_label(lane);
                 }
@@ -1515,7 +1684,7 @@ impl PatternPanel {
             }
             let Some(r) = row.attr("trackRow").and_then(|v| v.parse::<usize>().ok()) else { continue };
             let track = lay.track(r);
-            let is_open = open.get(r).copied().unwrap_or(false);
+            let is_open = multi && LaneView::from_pattern(node, track).open;
             // The disclosure button draws an arrow, not its skin text:
             // right when closed, down when the graphs are open.
             if let Some(b) = row.find_mut("AutomateButton") {
@@ -1622,6 +1791,20 @@ impl PatternPanel {
         }
     }
 
+    /// Stock knobs do not emit mouse-up. Release the relative transform
+    /// after the press, without posting another step edit.
+    pub(crate) fn finish_graph_gesture(&mut self, app: &mut App) {
+        if app.pressing() {
+            return;
+        }
+        if let Some(g) = self.graph_snap.take() {
+            if let Some(c) = app.ctrl_mut(&g.path).filter(|c| c.name == g.name) {
+                c.value = 0.5;
+                app.invalidate_rect(app.abs_rect(&g.path));
+            }
+        }
+    }
+
     /// Returns true when the model changed.
     pub fn handle(&mut self, app: &mut App, model: &mut Model, ev: &UiEvent, out: &mut Vec<Command>) -> bool {
         if let Some(r) = self.auto_event(app, model, ev) {
@@ -1659,23 +1842,27 @@ impl PatternPanel {
             // without the edit flag, so only the graph's own track
             // changes; when that track has selected steps
             // ([re:4fe819]) only those.
-            UiEvent::ValueChanged { name, value, .. } if matches!(name.as_str(), "ScaleKnob" | "CompKnob" | "RandKnob" | "VarianceKnob") => {
-                let track = model.pad[e];
-                let lane = model.pattern_view[e].lane;
+            UiEvent::Pressed { .. } => {
+                self.graph_snap = None;
+                false
+            }
+            UiEvent::ValueChanged { path, name, value, .. } if matches!(name.as_str(), "ScaleKnob" | "CompKnob" | "RandKnob" | "VarianceKnob") => {
+                let Some((track, lane)) = self.graph_binding_target(app, model, path) else { return false };
+                let target = (e, cur as usize, track, lane);
                 if name == "VarianceKnob" {
                     out.push(msg(id::SET_GRAPH_RANDOMISATION, &[e as i32, track as i32, -1, cur, track as i32], &[*value, lane as f32]));
                     return true;
                 }
                 let pat = model.pattern(e, cur as usize);
                 let Some(t) = pat.tracks.get(track) else { return false };
-                if self.graph_snap.as_ref().map(|s| s.0.as_str()) != Some(name.as_str()) {
+                if self.graph_snap.as_ref().is_none_or(|g| g.target != target || g.name != *name || g.path != *path) {
                     let vals = t.steps.iter().take(pat.steps as usize).map(|s| s.lanes.get(lane).copied().unwrap_or(0.0)).collect();
-                    self.graph_snap = Some((name.clone(), vals, 0.0));
+                    self.graph_snap = Some(GraphGesture { target, name: name.clone(), path: path.clone(), values: vals, offset: 0.0 });
                 }
                 let target = [1.0f32, 0.5, 1.0, 1.0, 0.5][dreist_engine::pattern::lane_style(lane).min(4) as usize];
                 let mut rng = self.rng;
                 let only_selected = self.selection.iter().any(|&(t, _)| t == track);
-                let (_, snap, prev) = self.graph_snap.as_mut().unwrap();
+                let GraphGesture { values: snap, offset: prev, .. } = self.graph_snap.as_mut().unwrap();
                 let off = value * 2.0 - 1.0;
                 for (st, base) in snap.iter_mut().enumerate() {
                     if only_selected && !self.selection.contains(&(track, st)) {
@@ -1906,27 +2093,26 @@ impl PatternPanel {
                 let lane = model.pattern_view[e].lane;
                 // A MultiTrack lane row's combo changes that lane.
                 if let Some((t, slot)) = self.auto_ctx.take() {
-                    if let Some(l) = self.auto_lanes.get_mut(&(e, t)).and_then(|v| v.get_mut(slot)) {
+                    let mut view = LaneView::read(model, t);
+                    if let Some(l) = view.lanes.get_mut(slot) {
                         *l = lane;
+                        view.save(model, t);
                     }
                 }
                 true
             }
             UiEvent::Shortcut { key, cmd, .. } if model.editor_tab == 0 => self.shortcut(model, key, *cmd, out),
             UiEvent::Wheel { overload, dy, .. } if overload == "PatternGrid" => {
-                let v = &mut model.pattern_view[e];
-                v.v_scroll = (v.v_scroll as i32 - dy.signum() as i32).max(0) as usize;
-                // Clamp through the layout.
-                if let Some(lay) = self.layout(app, model) {
-                    model.pattern_view[e].v_scroll = lay.first_row;
-                }
+                let Some(lay) = self.layout(app, model) else { return false };
+                let delta = if self.multi { (dy * lay.row_h).round() } else { dy.signum() };
+                lay.scroll_to(&mut model.pattern_view[e], (lay.offset as f32 - delta) as usize);
                 true
             }
             UiEvent::ValueChanged { name, value, .. } if name == "VScrollBar" || name == "HScrollBar" => {
                 let Some(lay) = self.layout(app, model) else { return false };
                 let v = &mut model.pattern_view[e];
                 if name == "VScrollBar" {
-                    v.v_scroll = (value * (lay.total_tracks - lay.tracks) as f32).round() as usize;
+                    lay.scroll_to(v, (value * lay.max_offset as f32).round() as usize);
                 } else {
                     v.h_scroll = (value * (lay.steps - lay.visible_steps) as f32).round() as usize;
                 }
@@ -2436,7 +2622,7 @@ impl PatternPanel {
     /// Lanes the selected pad's graph rows show.
     fn shown_lanes(&self, model: &Model) -> Vec<usize> {
         let e = model.engine;
-        self.auto_lanes.get(&(e, model.pad[e])).cloned().unwrap_or_default()
+        LaneView::read(model, model.pad[e]).lanes
     }
 
     /// (track, lane) of the graph controls containing `path`: the single
@@ -2447,7 +2633,7 @@ impl PatternPanel {
             return Some((model.pad[e], model.pattern_view[e].lane));
         }
         let (t, slot) = self.auto_slot_of(app, path)?;
-        Some((t, self.auto_lanes.get(&(e, t)).and_then(|v| v.get(slot)).copied().unwrap_or(0)))
+        Some((t, *LaneView::read(model, t).lanes.get(slot)?))
     }
 
     /// The MultiTrack lane controls containing `path`: (track, slot).
@@ -2483,34 +2669,35 @@ impl PatternPanel {
             let r = app.ctrl(path.get(..rp.len() + 1)?)?.attr("trackRow")?.parse::<usize>().ok()?;
             let lay = self.layout(app, model)?;
             let t = lay.track(r);
-            if !self.auto_open.remove(&(e, t)) {
-                self.auto_open.insert((e, t));
-                self.auto_lanes.entry((e, t)).or_insert_with(|| vec![0]);
+            let mut view = LaneView::read(model, t);
+            view.open = !view.open;
+            if view.lanes.is_empty() {
+                view.lanes.push(0);
             }
+            if t == model.visible_pads().0 && view.open {
+                model.pattern_view[e].multi_scroll = MultiScroll::Bottom;
+            }
+            view.save(model, t);
             return Some(true);
         }
-        let (t, slot) = self.auto_slot_of(app, path)?;
-        let lanes = self.auto_lanes.entry((e, t)).or_insert_with(|| vec![0]);
-        let lane = lanes.get(slot).copied().unwrap_or(0);
-        model.pad[e] = t;
-        model.pattern_view[e].lane = lane;
         if !matches!(ev, UiEvent::Clicked { .. }) {
             return None;
         }
+        let (t, slot) = self.auto_slot_of(app, path)?;
+        let mut view = LaneView::read(model, t);
+        let lane = *view.lanes.get(slot)?;
+        model.pad[e] = t;
+        model.pattern_view[e].lane = lane;
         match name {
             "AddButton" => {
-                let next = (0..dreist_formats::STEP_LANES.len()).find(|l| !lanes.contains(l)).unwrap_or(0);
-                lanes.insert((slot + 1).min(lanes.len()), next);
+                let Some(next) = (0..dreist_formats::STEP_LANES.len()).find(|l| !view.lanes.contains(l)) else { return Some(false) };
+                view.lanes.insert(slot + 1, next);
+                view.save(model, t);
                 Some(true)
             }
             "RemoveButton" => {
-                if slot < lanes.len() {
-                    lanes.remove(slot);
-                }
-                if lanes.is_empty() {
-                    self.auto_lanes.remove(&(e, t));
-                    self.auto_open.remove(&(e, t));
-                }
+                view.lanes.remove(slot);
+                view.save(model, t);
                 Some(true)
             }
             "GraphCombo" => {
@@ -2936,6 +3123,10 @@ impl PatternPanel {
             // FORK(Bilduks): colour-label row wash — see FORK_CHANGES.md
             // The stored pad colour label's header wash: a full-row passive
             // child under the row's controls, the hover cue and the divider.
+            "LaneRule" => {
+                p.fill_rect(RectF::new(0.0, 0.0, c.rect.w as f32, 1.0), Self::lane_rule(r));
+                true
+            }
             "TrackColourTint" => {
                 Self::draw_label_tint(model, r, p, c);
                 true
@@ -3089,10 +3280,16 @@ impl PatternPanel {
         p.fill_rect(RectF::new(0.0, 0.0, c.rect.w as f32, c.rect.h as f32), wash);
     }
 
+    // FORK(Bilduks): automation lane separators and colour — see FORK_CHANGES.md
+    fn lane_rule(r: &Renderer) -> Colour {
+        let bar = r.styles.colour(BACK_STYLE, "colGridBar", Colour::BLACK);
+        let ink = r.styles.colour(TRACK_STYLE, "colStep", Colour::BLACK);
+        Self::blend_colour(bar, ink, 0.55)
+    }
+
     /// The grid control's layout of `pat`.
     fn grid_layout(&self, model: &Model, pat: &PatternData, c: &Ctrl) -> GridLayout {
-        let e = model.engine;
-        if self.multi { GridLayout::compute_multi(model, pat, c.rect.w, c.rect.h, &|t| self.lanes(e, t)) } else { GridLayout::compute(model, pat, c.rect.w, c.rect.h) }
+        self.layout_of(model, pat, c.rect.w, c.rect.h)
     }
 
     /// The grid's step columns (x, width in `c`'s coordinates) that show
@@ -3103,9 +3300,8 @@ impl PatternPanel {
         let lay = self.grid_layout(model, &pat, c);
         let mut cols = std::collections::BTreeSet::new();
         for row in 0..lay.tracks {
-            let tl = pat.tracks.get(lay.track(row)).map(|t| t.length.max(1)).unwrap_or(pat.steps) as usize;
             // A stopped grid draws its column on the first step.
-            cols.extend([old, new].into_iter().map(|pos| pos.unwrap_or(0) as usize % tl.max(1)));
+            cols.extend([old, new].into_iter().map(|pos| play_column(&pat, lay.track(row), pos)));
         }
         cols.into_iter().filter(|st| lay.step_range().contains(st)).map(|st| (lay.step_x(st), lay.step_w)).collect()
     }
@@ -3163,7 +3359,7 @@ impl PatternPanel {
         }
         // MultiTrack graph rows.
         for gr in &lay.graphs {
-            self.draw_lane(r, p, &pat, &lay, gr.track, gr.lane, gr.y, w, gr.h);
+            self.draw_lane(r, p, &pat, &lay, gr.track, gr.lane, gr.y, w, gr.h, Self::pad_label_colour(model, e, gr.track));
         }
         // Vertical step separators and beat accents. Unlabelled rows keep
         // the stock lines; a labelled row gets its own contrast-derived
@@ -3172,6 +3368,11 @@ impl PatternPanel {
             let beats = st % 4 == 0 || st == lay.steps;
             let col = if beats { bar } else { beat };
             p.fill_rect(Self::vertical_line_rect(lay.step_x(st), 0.0, h, 1.0), col);
+        }
+        for pair in lay.graphs.windows(2) {
+            if pair[0].track == pair[1].track {
+                p.fill_rect(RectF::new(0.0, pair[1].y, w, 1.0), Self::lane_rule(r));
+            }
         }
         // FORK(Bilduks): colour-label grid contrast — see FORK_CHANGES.md
         // A labelled row gets opaque, theme-derived step lines with a
@@ -3190,11 +3391,10 @@ impl PatternPanel {
         // Playback position (per-track step when tracks wrap); stopped,
         // the column stays on the first step as in the original.
         {
-            let pos = model.steps[e].unwrap_or(0);
+            let pos = model.steps[e];
             let col = s.colour(BACK_STYLE, "colPosition", pink);
             for row in 0..lay.tracks {
-                let tl = pat.tracks.get(lay.track(row)).map(|t| t.length.max(1)).unwrap_or(pat.steps) as usize;
-                let st = pos as usize % tl.max(1);
+                let st = play_column(&pat, lay.track(row), pos);
                 if lay.step_range().contains(&st) {
                     p.fill_rect(RectF::new(lay.step_x(st), lay.row_y(row), lay.step_w - 1.0, lay.row_h), col);
                 }
@@ -3281,12 +3481,12 @@ impl PatternPanel {
         let e = model.engine;
         let pat = self.drawn_pattern(model);
         let lay = GridLayout::compute(model, &pat, self.grid_w.get(), 100);
-        self.draw_lane(r, p, &pat, &lay, model.pad[e], model.pattern_view[e].lane, 0.0, c.rect.w as f32, c.rect.h as f32);
+        self.draw_lane(r, p, &pat, &lay, model.pad[e], model.pattern_view[e].lane, 0.0, c.rect.w as f32, c.rect.h as f32, None);
     }
 
     /// One lane graph of `track` in the rectangle (0, y0, w, h).
     #[allow(clippy::too_many_arguments)]
-    fn draw_lane(&self, r: &Renderer, p: &mut Painter, pat: &PatternData, lay: &GridLayout, track: usize, lane: usize, y0: f32, w: f32, h: f32) {
+    fn draw_lane(&self, r: &Renderer, p: &mut Painter, pat: &PatternData, lay: &GridLayout, track: usize, lane: usize, y0: f32, w: f32, h: f32, label: Option<Colour>) {
         use dreist_engine::pattern::lane_style;
         let s = r.styles;
         let pink = Colour::rgba(255, 200, 200, 255);
@@ -3296,6 +3496,9 @@ impl PatternPanel {
         for st in lay.step_range() {
             let col = if shaded(pat.resolution, st) { alt } else { fill };
             p.fill_rect(RectF::new(lay.step_x(st), y0, lay.step_w.ceil(), h), col);
+        }
+        if let Some(label) = label {
+            p.fill_rect(RectF::new(0.0, y0, w, h), Self::toned_label(label).with_alpha(LANE_LABEL_ALPHA));
         }
         let style = lane_style(lane);
         let divider = s.colour(BACK_STYLE, "colGridBar", pink);

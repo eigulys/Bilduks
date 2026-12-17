@@ -138,6 +138,9 @@ pub(crate) fn put_pattern(model: &mut Model, e: usize, p: usize, mut node: Node)
 
 /// Steps off, lanes and names kept (clearing a pattern keeps its settings).
 pub(crate) fn clear_pattern(n: &mut Node) {
+    // FORK(Bilduks): pattern moves — see FORK_CHANGES.md
+    // A move transfers the view to the destination with its StepPattern.
+    n.attrs.retain(|(key, _)| !key.starts_with("BilduksLanes"));
     for t in n.children.iter_mut().filter(|c| c.class == "Track") {
         t.children.retain(|c| c.class != "Step");
     }

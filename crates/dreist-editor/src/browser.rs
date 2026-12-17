@@ -2891,3 +2891,27 @@ mod listing_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+// FORK(Bilduks): browser timing probe — see FORK_CHANGES.md
+#[test]
+#[ignore = "local timing probe, run alone with --nocapture"]
+fn e1_browser_cost() {
+    for size in [32, 2048] {
+        let dir = std::env::temp_dir().join(format!("dreist-e1-{}-{size}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        for i in 0..size {
+            std::fs::write(dir.join(format!("hit-{i}.wav")), []).unwrap();
+        }
+        let paths = [(dir.clone(), false)];
+        let opts = [crate::search::SearchOption::name_contains("hit")];
+        for _ in 0..6 {
+            let start = std::time::Instant::now();
+            assert_eq!(list(&dir).len(), size);
+            let listing = start.elapsed();
+            let start = std::time::Instant::now();
+            assert_eq!(search_results(&paths, &opts, false).len(), size.min(crate::search::MAX_HITS));
+            eprintln!("{size} files list {listing:?} search {:?}", start.elapsed());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
