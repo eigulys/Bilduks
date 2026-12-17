@@ -10,13 +10,13 @@
 ## Branches and pull requests
 
 - **Work**: on `feature/<name>`, one worktree per branch in `.claude/worktrees/<name>`.
-- **Into `dev`**: a pull request, squash-merged. Its title is the Conventional Commit.
+- **Into `main`**: a pull request, squash-merged. Its title is the Conventional Commit.
 - **Drafts**: longer work opens as a draft pull request, marked ready once its testing is done. Short work goes from a local branch straight to a ready pull request.
 - **Issues**: for features, bug reports and work spanning several pull requests or repos. The pull request links it with `Closes #N`.
 - **No issue**: small fixes, docs, chores and dependency bumps go straight to a pull request with a conventional title.
 - **Larger work**: one tracking issue with sub-issues or a checklist, in dreist-commons when it spans repos. No project board.
-- **Rules**: `dev` and `main` take changes only through pull requests with green checks.
-- **Dependabot**: targets `dev`. Patch and minor updates merge on their own when green, majors and submodule bumps wait for a review.
+- **Rules**: `main` takes changes only through pull requests with green checks.
+- **Dependabot**: targets `main`. Patch and minor updates merge on their own when green, majors and submodule bumps wait for a review.
 - **Actions**: pinned to a commit SHA with the version in a comment. Dependabot bumps both.
 - **Dependency checks**: `cargo deny check` (deny.toml) runs on every pull request.
 
@@ -32,7 +32,9 @@ python3 scripts/uigen/uigen.py --check
 ```
 
 - **Python**: `python3 -m pip install -r scripts/requirements.txt` once, for the generated assets check.
-- **CI**: pull requests into `dev` run `checks` and `linux-build` (builds, tests and bundles on Linux). The release pull request and the release also run `macos`.
+- **CI**: a pull request runs `deny`, `checks` and `linux-build` (builds, tests and bundles on Linux), `ui` (the UI regression suite) and `platforms` on Windows (the release build, the suite and the bundle smoke test). The Macs run in the release and by hand.
+- **Hygiene**: `cargo xtask hygiene` (CI runs it on every pull request) reports conflict copies, same-content duplicates, temporary and personal files, attachments over 1 MiB and fork deltas without a ledger row. It changes nothing.
+- **Upstream watch**: `upstream-report.yml` runs weekly and by hand; locally `python3 scripts/upstream_report.py --out target/upstream-report.md`.
 - **Docs only**: a pull request that changes only Markdown skips the build and test jobs. A skipped job counts as passed.
 - **CodeQL**: runs on every pull request into `dev` and `main`.
 - **Goldens**: `commons/crates/*/tests/golden/` and `crates/dreist-editor/tests/golden/screens.txt` stay identical unless a change means to alter them.
@@ -71,21 +73,24 @@ DREIST_UI=$PWD/assets/ui DREIST_RESOURCES=$PWD/assets/factory cargo test --manif
 
 ## Releases
 
-- **Release**: when `dev` is ready, a pull request from `dev` into `main`, merged with a merge commit. Its `release-version` check shows the version it releases and sets the title to `chore(release): vX.Y.Z` (or `chore: sync dev into main (no release)`).
-- **Version**: from the commits since the last tag: fix → patch, feat → minor, breaking → major (minor while on 0.x). `Release-As: X.Y.Z` in the release pull request or a commit sets it.
+- **Release**: a person runs *Release on main* (`workflow_dispatch`) on `main` with `sha` = main's tip. A merge into main releases nothing.
+- **Dry run**: `dry_run` (the default) runs the checks and builds every system's bundles without tagging or publishing; the archives stay on the run.
+- **Version**: from the commits since the last tag: fix → patch, feat → minor, breaking → major (minor while on 0.x). `release_as` (or `Release-As: X.Y.Z` in a commit) sets it instead.
 - **Releasable**: feat, fix, perf, refactor, revert, breaking and dependency commits. `ci`, `docs`, `test`, `style` and other commits alone release nothing.
-- **Automatic**: the merge tags `vX.Y.Z`, builds macOS, Windows and Linux and publishes the GitHub release, with the changes since the last tag as its notes.
-- **Changes**: on the [Releases](https://github.com/koeves/dreist/releases) page. There is no changelog file.
-- **`dev` follows `main`**: after the merge, `dev` is fast-forwarded to `main` (the `DEV_SYNC_KEY` deploy key), or `main` is merged into `dev` when `dev` has moved on. A sync pull request opens only when that merge conflicts.
-- **Versions in the repository**: `Cargo.toml` keeps `0.0.0`. Release builds take the tag's version, builds from `dev` the last tag and the commits since (`0.3.0+5`).
+- **Commons first**: the run stops before tagging unless `commons` is a release tag of the repository `.gitmodules` names.
+- **Tags**: the run creates `vX.Y.Z` on the verified commit. A tag that names another commit stops the run; a repeat run on the same commit updates the release instead of duplicating it.
+- **Publish**: with `dry_run` off the run builds macOS, Windows and Linux and publishes the GitHub release, with the changes since the last tag as its notes.
+- **Changes**: on the [Releases](https://github.com/eigulys/Bilduks/releases) page. There is no changelog file.
+- **Versions in the repository**: `Cargo.toml` keeps `0.0.0`. Release builds take the tag's version, other builds the last tag and the commits since (`0.8.0+5`).
 - **Rebuild assets**: `gh workflow run release.yml --ref <tag> -f tag=<tag> -f upload=true`.
 
 ## dreist-commons
 
-- **Submodule**: the shared crates are at `commons`. Clone with `--recursive`.
-- **Changes**: land in dreist-commons first, then bump the pointer here as `build: dreist-commons <sha or vX.Y.Z>`.
-- **One app's behaviour**: stays behind its profile or opt-in style attributes. Run both apps' tests against the change.
-- **Releases**: `commons` must be at a dreist-commons release tag. Release dreist-commons first.
+- **Submodule**: the shared crates are at `commons`, from `eigulys/dreist-commons` (`.gitmodules`). Clone with `--recursive`.
+- **Changes**: land in commons first, then bump the pointer here as `build: dreist-commons vX.Y.Z`.
+- **One app's behaviour**: stays behind its profile or opt-in style attributes.
+- **Releases**: `commons` must be at a release tag of that repository. Release commons by hand first (its own *Release on main*), then bump the pointer.
+- **Remotes**: here `origin` is the fork and `upstream` is `koeves/dreist`; in commons `origin` is `koeves/dreist-commons` and `fork` is `eigulys/dreist-commons`. Keep the two repositories' same-named tags apart.
 
 ## Builds
 

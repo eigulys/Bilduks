@@ -241,6 +241,9 @@ impl PatMenu {
                         self.track_menu(app, &path, model, clip, t);
                         true
                     }
+                    // FORK(Bilduks): audition lives in PatternPanel — see FORK_CHANGES.md
+                    // The audition (silent select / velocity preview) needs
+                    // the row's label layout.
                     _ => false,
                 }
             }

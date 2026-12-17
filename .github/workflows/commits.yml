@@ -1,11 +1,11 @@
 name: Commits
 
 # Commit subjects follow Conventional Commits (see CONTRIBUTING.md): the
-# pull request title on pull requests into dev (squash merges make it the commit),
-# the commits since the last release tag everywhere else; version, changelog
-# and release notes are generated from them; the release pull request (into
-# main) shows the version it releases (release-version). Runs on pull
-# requests, inside the release (release.yml) and by hand.
+# pull request title on every pull request (a squash merge makes it the
+# commit), the commits since the last release tag everywhere else; version,
+# changelog and release notes are generated from them. Upstream's release
+# pull request (into main) shows the version it releases (release-version).
+# Runs on pull requests, inside the release (release.yml) and by hand.
 on:
   pull_request:
     branches: [dev, main]
@@ -28,8 +28,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Check the pull request title (squashed into dev)
-        if: github.event_name == 'pull_request' && github.base_ref == 'dev'
+      - name: Check the pull request title (the squash commit)
+        if: github.event_name == 'pull_request'
         env:
           TITLE: ${{ github.event.pull_request.title }}
         run: |
@@ -39,7 +39,7 @@ jobs:
             exit 1
           fi
       - name: Check commit subjects
-        if: "!(github.event_name == 'pull_request' && github.base_ref == 'dev')"
+        if: github.event_name != 'pull_request'
         run: |
           # The commits since the previous release tag (all of them before the first).
           if prev=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD^ 2>/dev/null); then
@@ -59,12 +59,14 @@ jobs:
           exit $bad
 
   release-version:
-    # On the release pull request (into main): the version its merge releases
-    # (.github/release/next-version.sh; `Release-As: X.Y.Z` in the body or a
-    # commit overrides it), in the job summary and as the pull request's title
-    # ("chore(release): vX.Y.Z", or "chore: sync dev into main (no release)").
-    # Fails only when that version is not usable (already tagged, not X.Y.Z).
-    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    # Upstream only, on the release pull request (into main): the version its
+    # merge releases (.github/release/next-version.sh; `Release-As: X.Y.Z` in
+    # the body or a commit overrides it), in the job summary and as the pull
+    # request's title ("chore(release): vX.Y.Z", or "chore: sync dev into main
+    # (no release)"). Fails only when that version is not usable (already
+    # tagged, not X.Y.Z). The fork's pull requests into main are work, not
+    # releases, and keep their own titles.
+    if: github.event_name == 'pull_request' && github.base_ref == 'main' && github.repository == 'koeves/dreist'
     runs-on: ubuntu-24.04
     permissions:
       contents: read

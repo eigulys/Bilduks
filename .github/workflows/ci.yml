@@ -23,7 +23,9 @@ env:
 
 # Pull requests into dev run the fast checks (Linux); macOS (Apple Silicon and
 # Intel) and Windows run on the release pull request (into main) and in the
-# release. A skipped job counts as passed for the branch rules.
+# release. A skipped job counts as passed for the branch rules. This fork's
+# pull requests go into main: they run the Linux checks, the UI suite and
+# Windows (platforms.yml); the Macs run in the release and by hand.
 jobs:
   deny:
     # Known advisories, licences and crate sources of the dependencies
@@ -76,6 +78,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
+          fetch-depth: 0 # the hygiene check compares against the pull request's base
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: rustfmt, clippy
@@ -86,6 +89,8 @@ jobs:
         run: cargo clippy --locked -p dreist-cli -p dreist-editor --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked -p dreist-cli -p dreist-editor
+      - name: Repository hygiene
+        run: cargo run --locked -p xtask -- hygiene ${{ github.event_name == 'pull_request' && format('--base {0}', github.event.pull_request.base.sha) || '' }}
       - name: Shared crates against Dreist's assets
         # The effect fingerprints hash float output, which differs between
         # platforms (they match on macOS, checked there): non-fatal here.
@@ -107,7 +112,7 @@ jobs:
 
   macos:
     needs: changes
-    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.base_ref == 'main')
+    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || (github.base_ref == 'main' && github.repository == 'koeves/dreist'))
     # The plugin and app link AppKit: lint, test and build them on macOS,
     # with the shared crates' tests against Dreist's assets.
     runs-on: macos-15
@@ -146,7 +151,7 @@ jobs:
 
   macos-intel:
     needs: changes
-    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.base_ref == 'main')
+    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || (github.base_ref == 'main' && github.repository == 'koeves/dreist'))
     # The suite on Intel (x86_64): the macOS builds are universal.
     runs-on: macos-15-intel
     env:

@@ -1,8 +1,11 @@
 use std::path::{Path, PathBuf};
 
+mod hygiene;
+
 /// `cargo xtask bundle <package> [cargo args]` and `bundle-universal` (a
 /// macOS universal binary, Apple Silicon and Intel), run from this
-/// workspace's root.
+/// workspace's root. `cargo xtask hygiene [--base <rev>]` reports repository
+/// hygiene findings and changes nothing.
 ///
 /// nih_plug_xtask takes the outermost directory holding a `Cargo.toml` as the
 /// workspace root, so in a worktree nested inside another checkout it would
@@ -12,6 +15,11 @@ fn main() -> nih_plug_xtask::Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask lives inside the workspace");
     let mut args = std::env::args().skip(1);
     let command = args.next();
+    if command.as_deref() == Some("hygiene") {
+        let rest: Vec<String> = args.collect();
+        let base = rest.iter().position(|a| a == "--base").and_then(|i| rest.get(i + 1)).map(String::as_str);
+        std::process::exit(hygiene::run(root, base));
+    }
     let universal = match command.as_deref() {
         Some("bundle") => false,
         Some("bundle-universal") => true,

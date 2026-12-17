@@ -1,8 +1,9 @@
 name: Dependabot auto-merge
 
-# Dependabot's patch and minor updates into dev merge on their own once every
-# required check passes (GitHub's auto-merge). Major updates wait for a
-# review, GitHub Actions and submodule bumps included.
+# Dependabot's patch and minor updates merge on their own once every required
+# check passes (GitHub's auto-merge): into dev upstream, into main in this
+# fork. Major updates wait for a review, GitHub Actions and submodule bumps
+# included.
 on: pull_request
 
 permissions:
@@ -12,7 +13,9 @@ permissions:
 jobs:
   automerge:
     # The pull request's author, not whoever triggered this run.
-    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.base_ref == 'dev'
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]'
+      && (github.base_ref == 'dev' || (github.base_ref == 'main' && github.repository != 'koeves/dreist'))
     runs-on: ubuntu-24.04
     steps:
       - uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
