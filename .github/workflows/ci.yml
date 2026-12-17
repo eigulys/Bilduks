@@ -78,6 +78,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
+          fetch-depth: 0 # the hygiene check compares against the pull request's base
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: rustfmt, clippy
@@ -88,6 +89,8 @@ jobs:
         run: cargo clippy --locked -p dreist-cli -p dreist-editor --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked -p dreist-cli -p dreist-editor
+      - name: Repository hygiene
+        run: cargo run --locked -p xtask -- hygiene ${{ github.event_name == 'pull_request' && format('--base {0}', github.event.pull_request.base.sha) || '' }}
       - name: Shared crates against Dreist's assets
         # The effect fingerprints hash float output, which differs between
         # platforms (they match on macOS, checked there): non-fatal here.
