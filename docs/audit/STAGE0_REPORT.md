@@ -151,6 +151,28 @@ Originalo sprendimai: `koeves/dreist#234` → commons `57e9976` (#176, `host_loo
 | `dependabot.yml`, `dependabot-automerge.yml` (abi) | Taikosi į `main`; auto-merge veikia kopijos `main` |
 | `AGENTS.md`, `CONTRIBUTING.md` (abi) | Kopijos šakų, patikrų ir leidimo eiga |
 
+### Patikrinta gyvai (GitHub Actions)
+
+| Patikra | Rezultatas |
+|---|---|
+| Commons PR #1, `conventional` | success — antraštė tikrinama PR į `main` |
+| Commons PR #1, `release-version` | skipped — PR pavadinimas išlaikytas |
+| Commons sujungimas į `main` (`4c9b1e3`) | `Release on main` run `50073873979`: `version`, `release`, `issues`, `dev` — **skipped**, leidimo nėra |
+| Commons `Release on main` dry run (`50073957244`) | `version` **success**: SHA `4c9b1e3` sutapo su `main` viršūne, `Release-As: 0.11.1` priimtas, žymos konflikto nėra |
+| Commons `Release on main` realus (`50074381564`) | Žyma **`v0.11.1` = `4c9b1e3364c130acb2409e7742b5414fcb9e9575`** sukurta; `git -C commons describe --exact-match --tags HEAD` = `v0.11.1`, `git ls-tree HEAD commons` = tas pats SHA |
+| Programos PR #1, `conventional` | success |
+| Programos PR #1, `release-version` | skipped — pavadinimas `feat(fork): publish the fork deltas on commons v0.11.1` išlaikytas |
+| Programos PR #1, `macos`, `macos-intel` | skipped — kopijos PR nevykdo Mac'ų |
+| Programos PR #1, `platform` | tik `windows-latest` |
+| Programos PR #1, `checks` | success — įsk. `Repository hygiene` žingsnį |
+| Programos PR #1, `ui` | success — pilnas `ui_regress` rinkinys CI |
+
+Platformos apribojimas: `packaging (macos-15)` commons PR'e GitHub eilėje išbuvo ~1 val. ir buvo
+**cancelled**; perleidus vėl queued. Sujungta su 17/18 žaliomis (vartotojo sprendimas 2026-12-17):
+`packaging` praeina Windows ir Linux, `macos`/`macos-intel` žali, packaging kode nepakeistas.
+Dry run'o likusi CI dalis atšaukta, kad realus leidimas galėtų sukurti žymą; jos rinkinys tas pats,
+kuris PR'e praeina.
+
 ## 7. Įrankiai (0I, 0J)
 
 - `cargo xtask hygiene [--base <rev>]`: 6 testai praeina; paleidimas su `--base upstream/main` —
@@ -176,10 +198,51 @@ Pilna ataskaita: `target/stage0/0H-branch-inventory.md` (vietinė, neįtraukta �
 - Jokio unikalaus testo neaptikta užstrigusio šakose: visi fork'o testai yra `main`.
 - Šalinimas nevykdytas. Nuotolinės šakos šalinamos tik po 0D ir su atskiru vartotojo patvirtinimu.
 
-## 9. Kas lieka vartotojui
+## 9. Etapo rezultatas
 
-- Įdiegti VST3 į `C:\Program Files\Common Files\VST3` (administratoriaus teisės).
+| Kriterijus | Būsena |
+|---|---|
+| 0A abi istorijos atkurtos bandymo vietoje, SHA žinomi | **Įvykdyta** (`target/stage0/restore-test/`, `RESTORE.md`) |
+| 0B žinoma, kas vykdoma ir kas publikuoja | **Įvykdyta** (2 skyrius) |
+| 0C registras pagal tikrą diff'ą, be dublerių | **Įvykdyta** (`FORK_CHANGES.md`) |
+| 0D švarus rekursyvus klonas kompiliuojamas | **Įvykdyta**: `git clone --recursive https://github.com/eigulys/Bilduks` → `commons` `4c9b1e3` = `git ls-tree HEAD commons` = tag `v0.11.1`; `cargo build --workspace` **Finished in 2m 28s** (`target/stage0/clean-clone.log`) |
+| 0D abu regresijos rinkiniai sėkmingi | **Įvykdyta**: programa 304/0/49, commons 441/0; CI `ui` success |
+| 0E penkios antraštės Conventional Commits, medis sutampa | **Įvykdyta** (`feature/stage0-history` = `acac0cc`) |
+| 0F bandomasis PR išlaiko pavadinimą, sujungimas nepublikuoja | **Įvykdyta**: abiejų PR `release-version` skipped, `conventional` success; abiejų `main` push `Release on main` run **skipped** |
+| 0F bandomasis leidimas be publikavimo patikrina SHA, versiją, kilmę | **Įvykdyta**: commons `version` success (`4c9b1e3`, `0.11.1`); programos `version` success (`f4ee3ac`, `Release-As 0.9.0`, `check-commons.sh` praeina) |
+| 0G prieigos klaidos užfiksuotos | **Įvykdyta** (2 skyrius, `0G-gh-access.json`) |
+| 0H šakų inventorizacija | **Įvykdyta** (8 skyrius); šalinimas nevykdytas |
+| 0I ataskaita atpažįsta persidengimus, be dublerių | **Įvykdyta** (`target/stage0/upstream-report.md`) |
+| 0J patikra CI, testai, nieko nekeičia | **Įvykdyta**: `checks` job žingsnis `Repository hygiene` success; 6 testai; 791 failas, 0 klaidų |
+
+### Publikuota
+
+- `eigulys/dreist-commons`: PR #1 sujungtas → `main` `4c9b1e3`, žyma **`v0.11.1`**.
+- `eigulys/Bilduks`: PR #1 sujungtas → `main` `f4ee3ac`, `commons` = `4c9b1e3` (`v0.11.1`).
+- Commons GitHub leidimo įrašas dar nepublikuotas: `release` job laukia `macos` /
+  `packaging (macos-15)`, kurie GitHub eilėje atšaukiami. Žyma egzistuoja, todėl programos
+  `check-commons.sh` praeina. Publikavimas atsinaujins perleidus run'ą (`rerun-failed-jobs`).
+- Programos bandomasis leidimas (`50080486560`) be publikavimo: `version` success; likusi
+  build matrica vykdoma (jos Windows dalis jau patikrinta PR `platforms` job'e).
+
+### Pirmojo leidimo versija
+
+Kopija neturi savo žymų, todėl `next-version.sh` be `Release-As` krenta: `git cliff
+--bumped-version` neturi bazės (`2>/dev/null` paslepia klaidą, exit 1). Pirmajam leidimui
+`release_as` būtinas; vėlesni leidimai skaičiuojami nuo paskutinės žymos. Įrašyta
+`CONTRIBUTING.md`.
+
+## 10. Kas lieka vartotojui
+
+- Įdiegti VST3 į `C:\Program Files\Common Files\VST3` (administratoriaus teisės). Naujas
+  `target\bundled\Dreist.vst3\Contents\x86_64-win\Dreist.vst3`: 9 499 648 B, SHA-256
+  `1573F288004DD9919657D52E3B091A43CAF925A80D54354379FD7EA310A721D1`; įdiegtas vis dar
+  9 499 136 B, `8EFCBF30CCE54A0D33425AB62FC7D9EDC3CDEC2139E1AB3A7FAF19ADB43578B4`.
 - Įjungti Dependabot alerts ir CodeQL analizę kopijose, jei įspėjimų stebėsena reikalinga.
-- FL Studio patikra: ar DAW praneša ciklo ribas (host-loop likutis) ir ar „Bilduks“ instancijos
-  atsiveria (2 etapo pervadinimas).
+- Nuspręsti dėl `feature/geist2-fl-compat` (unikalus apleistas eksperimentas) ir commons
+  `fork/feature/packages` / `fork/feature/vst3-main-output-buses` veidrodžių; šalinimas tik su
+  atskiru patvirtinimu.
+- FL Studio patikra: ar DAW praneša ciklo ribas (host-loop likutis) ir ar instancijos atsiveria.
 - Goldenų pergeneravimas mašinoje su demonstraciniu turiniu (`Hollow.geist`).
+- `target/bundled/Geist2.vst3` ir `VST3.lnk` — apleisto compat eksperimento likučiai; šalinti
+  tik su vartotojo sprendimu.

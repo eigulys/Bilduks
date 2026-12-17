@@ -76,6 +76,7 @@ DREIST_UI=$PWD/assets/ui DREIST_RESOURCES=$PWD/assets/factory cargo test --manif
 - **Release**: a person runs *Release on main* (`workflow_dispatch`) on `main` with `sha` = main's tip. A merge into main releases nothing.
 - **Dry run**: `dry_run` (the default) runs the checks and builds every system's bundles without tagging or publishing; the archives stay on the run.
 - **Version**: from the commits since the last tag: fix → patch, feat → minor, breaking → major (minor while on 0.x). `release_as` (or `Release-As: X.Y.Z` in a commit) sets it instead.
+- **First release**: the fork carries no tag of its own, so `git cliff --bumped-version` has no baseline and the run stops; `release_as` sets the first version, and later releases compute from the last tag.
 - **Releasable**: feat, fix, perf, refactor, revert, breaking and dependency commits. `ci`, `docs`, `test`, `style` and other commits alone release nothing.
 - **Commons first**: the run stops before tagging unless `commons` is a release tag of the repository `.gitmodules` names.
 - **Tags**: the run creates `vX.Y.Z` on the verified commit. A tag that names another commit stops the run; a repeat run on the same commit updates the release instead of duplicating it.
