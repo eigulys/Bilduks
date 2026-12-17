@@ -1114,7 +1114,7 @@ fn pattern_export_renders_the_engine_pattern() {
 
 #[test]
 fn multitrack_automation_lanes() {
-    let Some(mut ed) = demo_editor("Presets/Hollow.geist") else { return };
+    let mut ed = synthetic_pattern_editor();
     let pp = ed.pattern.as_mut().expect("pattern panel");
     pp.multi = true;
     ed.sync();
@@ -1131,13 +1131,13 @@ fn multitrack_automation_lanes() {
     let add = ed.app.ctrl(&[rows.clone(), vec![a]].concat()).unwrap().children.iter().position(|c| c.name == "AddButton").unwrap();
     ed.handle(&UiEvent::Clicked { path: [rows.clone(), vec![a, add]].concat(), name: "AddButton".into(), id: 0, on: false });
     assert_eq!(autos(&ed), 2);
-    // Draw on the first lane row: track 0's velocity lane.
+    // Draw on the first lane row: the top track's velocity lane.
     let grid = ed.app.root.path_of("PatternGrid").unwrap();
     let (gx, gy) = ed.app.origin(&grid);
     let e = ed.model.engine;
-    let first = ed.model.visible_pads().0;
+    let first = ed.model.visible_pads().0 + 15;
     let lay = ed.pattern.as_ref().unwrap().layout_for(&ed.model, ed.app.ctrl(&grid).unwrap().rect.w, ed.app.ctrl(&grid).unwrap().rect.h);
-    let g = lay.graphs[0];
+    let g = lay.graphs[1];
     assert_eq!((g.track, g.lane), (first, 0));
     let _ = (gx, gy);
     ed.handle(&UiEvent::Mouse { path: grid.clone(), overload: "PatternGrid".into(), kind: dreist_gui::app::MouseKind::Down, x: 2.0, y: g.y + g.h * 0.75 });
@@ -1470,7 +1470,7 @@ fn key_cmd_n(ed: &mut Editor) {
 
 #[test]
 fn pattern_select_copy_paste() {
-    let Some(mut ed) = demo_editor("Presets/Hollow.geist") else { return };
+    let mut ed = synthetic_pattern_editor();
     let e = ed.model.engine;
     let cur = ed.model.current_pattern(e);
     let on = |ed: &Editor| -> Vec<(usize, usize)> {
@@ -1964,6 +1964,7 @@ fn pattern_track_colour_label_tints_the_whole_row_and_header() {
     let before_scroll_row1_track = ed.app.ctrl(&row1).unwrap().attr("track").unwrap().parse::<usize>().unwrap();
     assert_eq!(before_scroll_row1_track, track1);
     ed.model.pattern_view[e].v_scroll = 1;
+    ed.model.pattern_view[e].multi_scroll = pattern::MultiScroll::Row { row: 1, inset: 0 };
     ed.sync();
     assert_eq!(ed.pattern.as_ref().unwrap().layout(&ed.app, &ed.model).unwrap().first_row, 1);
     assert_eq!(ed.app.ctrl(&row0).unwrap().attr("track").unwrap().parse::<usize>().unwrap(), track1, "the track moved up to row 0");
@@ -1976,6 +1977,7 @@ fn pattern_track_colour_label_tints_the_whole_row_and_header() {
     assert_eq!(px(&base, sx1, sy1), px(&scrolled, sx1, sy1), "the old row is uncoloured again");
     // Clear the label: the stock row appearance returns.
     ed.model.pattern_view[e].v_scroll = 0;
+    ed.model.pattern_view[e].multi_scroll = pattern::MultiScroll::Top;
     ed.sync();
     assert_eq!(ed.app.ctrl(&row1).unwrap().attr("track").unwrap().parse::<usize>().unwrap(), track1);
     pick_menu(&mut ed, &sa1, "Set colour label... ▸");
@@ -2530,9 +2532,10 @@ fn graph_menu_inserts_a_ramp() {
 
 #[test]
 fn pattern_toolbar_duplicate_quantize_remix_copy() {
-    let p = demo("Presets/Hollow.geist");
-    let Ok(proj) = dreist_formats::Project::load(&p) else { return };
-    let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(proj.raw)) else { return };
+    let mut ed = synthetic_pattern_editor();
+    let view = pattern::LaneView { open: true, lanes: vec![2, 7, 5] };
+    view.save(&mut ed.model, 0);
+    ed.sync();
     let e = ed.model.engine;
     let cur = ed.model.current_pattern(e);
     // The toolbar's buttons (the pads and the header share names).
@@ -2545,6 +2548,7 @@ fn pattern_toolbar_duplicate_quantize_remix_copy() {
     let n = before.steps as usize;
     click(&mut ed, "RepeatButton");
     let after = ed.model.pattern(e, cur);
+    assert_eq!(pattern::LaneView::read(&ed.model, 0), view);
     assert_eq!(after.steps as usize, (n * 2).min(1024));
     for t in 0..16 {
         for s in 0..n {
@@ -2562,6 +2566,7 @@ fn pattern_toolbar_duplicate_quantize_remix_copy() {
     click(&mut ed, "CopyToNext");
     if let Some(to) = next {
         assert_eq!(ed.model.current_pattern(e), to);
+        assert_eq!(pattern::LaneView::read(&ed.model, 0), view);
         assert!(ed.model.pattern_name(e, to).ends_with(" (Copy)"));
         assert_eq!(ed.model.pattern(e, to).steps, ed.model.pattern(e, cur).steps);
     }
@@ -5607,7 +5612,7 @@ fn slice_info_stays_out_of_the_sample_folder_when_asked() {
 
 #[test]
 fn graph_knobs_act_on_the_tracks_selected_steps() {
-    let Some(mut ed) = demo_editor("Presets/Hollow.geist") else { return };
+    let mut ed = synthetic_pattern_editor();
     if let Some(pp) = ed.pattern.as_mut() {
         pp.multi = false;
     }
@@ -6062,22 +6067,21 @@ fn pattern_rows_list_the_first_pad_at_the_bottom() {
 
 #[test]
 fn multitrack_scrolling_stops_at_the_last_track() {
-    let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
-    ed.pattern.as_mut().expect("pattern panel").multi = true;
+    let mut ed = synthetic_pattern_editor();
     let e = ed.model.engine;
     ed.model.pattern_view[e].v_zoom = 2.0;
-    ed.model.pattern_view[e].v_scroll = 15;
+    ed.model.pattern_view[e].multi_scroll = pattern::MultiScroll::Bottom;
     let first = ed.model.visible_pads().0;
     let lay = ed.pattern.as_ref().unwrap().layout_for(&ed.model, 800, 400);
     // 50 px rows: 8 fit, so scrolling stops 8 rows down, with tracks 7 to
     // 0 shown (the first pad at the bottom).
     assert_eq!((lay.first_row, lay.first_track, lay.track(0), lay.track(7)), (8, first, first + 7, first));
-    ed.model.pattern_view[e].v_scroll = 3;
+    ed.model.pattern_view[e].multi_scroll = pattern::MultiScroll::Row { row: 3, inset: 0 };
     let lay = ed.pattern.as_ref().unwrap().layout_for(&ed.model, 800, 400);
     assert_eq!((lay.first_row, lay.track(0), lay.track(7)), (3, first + 12, first + 5));
     // Everything fits: no scrolling.
     ed.model.pattern_view[e].v_zoom = 1.0;
-    ed.model.pattern_view[e].v_scroll = 15;
+    ed.model.pattern_view[e].multi_scroll = pattern::MultiScroll::Bottom;
     assert_eq!(ed.pattern.as_ref().unwrap().layout_for(&ed.model, 800, 400).first_track, first);
 }
 
@@ -6366,4 +6370,429 @@ fn browser_hides_what_the_system_hides() {
         assert!(!ok || browser::hidden(&dir.join("Kicks")), "hidden attribute");
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+// FORK(Bilduks): content-independent automation checks — see FORK_CHANGES.md
+fn synthetic_pattern_editor() -> Editor {
+    let mut model = Model::new(project::new_document());
+    model.editor_tab = 0;
+    let e = model.engine;
+    let cur = model.current_pattern(e);
+    let engine = model.engine_mut(e);
+    let pad = engine.child_mut_or_insert("Pad", "Pad0");
+    pad.set("PadColour", "221, 102, 51, 255");
+    for l in 0..2 {
+        pad.child_mut_or_insert("Layer", &format!("Layer{l}")).set("Gain", 0.75);
+    }
+    let pat = engine.child_mut_or_insert("StepPattern", &format!("StepPattern{cur}"));
+    for (t, len) in [(0, 5), (1, 15)] {
+        let tr = pat.child_mut_or_insert("Track", &format!("Track{t}"));
+        tr.set("TrackLength", len);
+        tr.child_mut_or_insert("Step", "Step0").set("State", true).set("Velocity", 0.75);
+    }
+    let mut ed = Editor::new(dreist_gui::skin::default_theme(), model).expect("synthetic editor");
+    ed.pattern.as_mut().unwrap().multi = true;
+    ed.sync();
+    ed
+}
+
+#[test]
+fn multitrack_bottom_includes_the_last_lane_even_on_a_tall_track() {
+    let mut model = Model::new(project::new_document());
+    let e = model.engine;
+    let first = model.visible_pads().0;
+    let pat = model.pattern(e, model.current_pattern(e));
+    model.pattern_view[e].multi_scroll = pattern::MultiScroll::Bottom;
+    for (h, lanes, neighbour) in [(110, 3, 0), (304, 1, 0), (303, 3, 2), (303, 0, 0)] {
+        let lay = pattern::GridLayout::compute_multi(&model, &pat, 800, h, &|t| {
+            (0..if t == first {
+                lanes
+            } else if t == first + 1 {
+                neighbour
+            } else {
+                0
+            })
+                .collect()
+        });
+        assert_eq!(lay.first_track, first);
+        if lanes > 0 {
+            let g = lay.graphs.last().unwrap();
+            assert_eq!(g.y + g.h, h as f32, "lanes={lanes}, neighbour={neighbour}");
+            assert_eq!(lay.graph_at(h as f32 - 1.0).unwrap().slot, 0);
+        } else {
+            assert_eq!(lay.hit(2.0, lay.row_y(lay.tracks - 1) + 1.0), Some((first, 0)));
+        }
+    }
+}
+
+#[test]
+#[ignore = "local timing probe, run alone with --nocapture"]
+fn e1_live_cost() {
+    let mut ed = synthetic_pattern_editor();
+    let mut live = dreist_engine::livemod::LiveSnapshot { view: ed.live_view(), ..Default::default() };
+    let start = std::time::Instant::now();
+    ed.render_frame(1.0);
+    eprintln!("first frame {:?}", start.elapsed());
+    for period in [0, 10, 1] {
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            for frame in 0..30 {
+                if period > 0 && frame % period == 0 {
+                    live.layers[0].fill((frame + 1) as f32 / 31.0);
+                }
+                ed.set_live(&live);
+                std::hint::black_box(ed.render_frame(1.0));
+            }
+            eprintln!("live period {period} x30 {:?}", start.elapsed());
+        }
+    }
+}
+
+/// Encode step identities in the MIDI velocities so the sequencer can be
+/// observed through the same public interface as a host.
+#[test]
+fn e1_short_track_trace() {
+    let mut ed = synthetic_pattern_editor();
+    let e = ed.model.engine;
+    let cur = ed.model.current_pattern(e);
+    let pat = ed.model.engine_mut(e).child_mut_or_insert("StepPattern", &format!("StepPattern{cur}"));
+    pat.set("PatternSteps", 16);
+    pat.children.retain(|n| n.name.as_deref() != Some("Track1"));
+    let tr = pat.child_mut_or_insert("Track", "Track0");
+    for i in 0..5 {
+        tr.child_mut_or_insert("Step", &format!("Step{i}")).set("State", 1).set("Velocity", (i + 1) as f32 / 6.0);
+    }
+    ed.sync();
+    let pp = ed.pattern.as_ref().unwrap();
+    pp.begin_frame();
+    let snapshot = ed.model.pattern(e, cur);
+    let grid = ed.app.ctrl(&ed.app.root.path_of("PatternGrid").unwrap()).unwrap();
+    let lay = pp.layout(&ed.app, &ed.model).unwrap();
+    assert_eq!(lay.first_track, 0);
+    for mode in ["free", "loop", "seek"] {
+        let mut g = dreist_engine::Dreist::from_document(&ed.model.doc, std::path::Path::new("."), 48000.0, Default::default(), &mut Default::default()).unwrap();
+        g.send_notes = true;
+        let mut hits = Vec::new();
+        let mut columns = Vec::new();
+        let mut grid_steps = Vec::new();
+        for step in 0..64 {
+            let mut displayed = None;
+            for b in 0..25 {
+                let at = match mode {
+                    "loop" => step % 16,
+                    "seek" if step >= 32 => step - 25,
+                    _ => step,
+                };
+                let pos = (at as f64 + b as f64 / 25.0) / 4.0;
+                g.set_host_loop((mode == "loop").then_some((0.0, 4.0)));
+                g.set_transport(true, 120.0, (mode != "free").then_some(pos));
+                g.process(&mut [0.0; 240], &mut [0.0; 240]);
+                if b == 4 {
+                    displayed = g.current_step(e);
+                }
+                for (_, d) in &g.midi_out {
+                    if d[0] & 0xf0 == 0x90 && d[2] > 0 {
+                        hits.push((step, (d[2] as f32 * 6.0 / 127.0).round() as i32 - 1));
+                    }
+                }
+            }
+            let pos = displayed.unwrap();
+            let cols = pp.position_columns(&ed.model, grid, Some(pos), Some(pos));
+            columns.push((cols[0].0 / lay.step_w).round() as usize);
+            grid_steps.push(pattern::play_column(&snapshot, 0, Some(pos)));
+        }
+        eprintln!("{mode} MIDI {hits:?} columns {columns:?} grid {grid_steps:?}");
+        assert_eq!(hits.len(), 64);
+        assert!(hits.iter().enumerate().all(|(i, &(s, v))| i == s && (0..5).contains(&v)));
+        // Baseline for the phase investigation. The host gives the UI only
+        // the limited pattern step. Do not prescribe a future sync rule.
+        eprintln!("{mode} first differing hit {:?}", hits.iter().find(|&&(s, v)| grid_steps[s] != v as usize));
+        assert_eq!(columns, grid_steps);
+    }
+}
+
+fn graph_control(ed: &Editor, slot: Option<usize>, name: &str) -> Vec<usize> {
+    let mut path = if let Some(slot) = slot {
+        let mut path = ed.app.root.path_of("ControlsScrollView").unwrap();
+        let i = ed.app.ctrl(&path).unwrap().children.iter().position(|row| row.attr("autoTrack") == Some("0") && row.attr("autoSlot") == Some(slot.to_string().as_str())).unwrap();
+        path.push(i);
+        path
+    } else {
+        ed.app.root.path_of("SingleAutoControl").unwrap()
+    };
+    path.extend(ed.app.ctrl(&path).unwrap().path_of(name).unwrap());
+    path
+}
+
+fn graph_click(ed: &mut Editor, path: Vec<usize>) {
+    let name = ed.app.ctrl(&path).unwrap().name.clone();
+    ed.handle(&UiEvent::Clicked { path, name, id: 0, on: false });
+}
+
+#[test]
+fn multitrack_pattern_views_copy_and_roundtrip() {
+    use pattern::LaneView;
+    let mut ed = synthetic_pattern_editor();
+    let e = ed.model.engine;
+    let p = ed.model.current_pattern(e);
+    let view = LaneView { open: true, lanes: vec![2, 7, 5] };
+    view.save(&mut ed.model, 0);
+    ed.model.pattern_view[e].multi_scroll = pattern::MultiScroll::Bottom;
+    ed.sync();
+    let layout = |ed: &Editor| ed.pattern.as_ref().unwrap().layout(&ed.app, &ed.model).unwrap();
+    let toggle = |ed: &mut Editor| {
+        let lay = layout(ed);
+        let mut path = ed.app.root.path_of("ControlsScrollView").unwrap();
+        path.push(lay.row_of(0));
+        path.extend(ed.app.ctrl(&path).unwrap().path_of("AutomateButton").unwrap());
+        graph_click(ed, path);
+    };
+    let lanes = |ed: &Editor| layout(ed).graphs.iter().map(|g| g.lane).collect::<Vec<_>>();
+    assert_eq!(lanes(&ed), [5, 7, 2]);
+    let original = ed.model.pattern(e, p);
+    toggle(&mut ed);
+    assert!(lanes(&ed).is_empty());
+    let closed = LaneView::read(&ed.model, 0);
+    assert!(!closed.open);
+    assert_eq!(closed.lanes, view.lanes);
+    let q = pattern::copy_to_next(&mut ed.model, e).unwrap();
+    assert_eq!(LaneView::read(&ed.model, 0), closed);
+    ed.sync();
+    toggle(&mut ed);
+    assert_eq!(lanes(&ed), [5, 7, 2]);
+    let remove = graph_control(&ed, Some(1), "RemoveButton");
+    graph_click(&mut ed, remove);
+    assert_eq!(lanes(&ed), [5, 2]);
+    for (name, want) in [("UndoButton", vec![5, 7, 2]), ("RedoButton", vec![5, 2])] {
+        let path = ed.app.root.path_of(name).unwrap();
+        graph_click(&mut ed, path);
+        assert_eq!(lanes(&ed), want);
+    }
+    pattern::set_current_pattern(&mut ed.model, e, p);
+    ed.sync();
+    assert_eq!(LaneView::read(&ed.model, 0), closed);
+    toggle(&mut ed);
+    assert_eq!(lanes(&ed), [5, 7, 2]);
+    let copy = patmenu::pattern_or_empty(&ed.model, e, p);
+    patmenu::put_pattern(&mut ed.model, e, q, copy);
+    pattern::set_current_pattern(&mut ed.model, e, q);
+    assert_eq!(LaneView::read(&ed.model, 0), view);
+    let fx = LaneView { open: true, lanes: vec![42, 1] };
+    fx.save(&mut ed.model, 1);
+    let xml = ed.model.doc.to_xml();
+    let model = Model::new(dreist_formats::Node::parse(&xml).unwrap());
+    assert_eq!(LaneView::read(&model, 0), view);
+    assert_eq!(LaneView::read(&model, 1), fx);
+    assert_eq!(model.pattern(e, p).tracks[0].steps[0].lanes, original.tracks[0].steps[0].lanes);
+    let mut restored = Editor::new(dreist_gui::skin::default_theme(), model).unwrap();
+    restored.pattern.as_mut().unwrap().multi = true;
+    restored.model.pattern_view[e].multi_scroll = pattern::MultiScroll::Bottom;
+    restored.sync();
+    assert_eq!(layout(&restored).graphs.iter().filter(|g| g.track == 0).count(), 3);
+}
+
+#[test]
+fn graph_knob_mouse_starts_at_the_visible_value() {
+    use dreist_gui::app::MouseButton;
+    for multi in [false, true] {
+        let mut ed = synthetic_pattern_editor();
+        let e = ed.model.engine;
+        ed.pattern.as_mut().unwrap().multi = multi;
+        ed.model.pad[e] = if multi { 1 } else { 0 };
+        ed.model.pattern_view[e].lane = 1;
+        pattern::LaneView { open: true, lanes: vec![0, 1] }.save(&mut ed.model, 0);
+        ed.model.pattern_view[e].multi_scroll = pattern::MultiScroll::Bottom;
+        ed.sync();
+        let slot = multi.then_some(1);
+        for (i, name) in ["ScaleKnob", "CompKnob", "RandKnob", "VarianceKnob"].into_iter().enumerate() {
+            let path = graph_control(&ed, slot, name);
+            let c = ed.app.ctrl(&path).unwrap();
+            assert_eq!(c.value, 0.5, "{name}");
+            let (x, y) = ed.app.origin(&path);
+            let (x, y) = (x as f32 + c.rect.w as f32 / 2.0, y as f32 + c.rect.h as f32 / 2.0);
+            let before = ed.model.doc.clone();
+            for ev in ed.app.mouse_move(x, y) {
+                ed.handle(&ev);
+            }
+            for ev in ed.app.mouse_down(MouseButton::Left) {
+                ed.handle(&ev);
+            }
+            assert_eq!(ed.model.doc, before, "{name} press");
+            let dy = if i % 2 == 0 { -3.0 } else { 3.0 };
+            for ev in ed.app.mouse_move(x, y + dy) {
+                ed.handle(&ev);
+            }
+            let v = ed.app.ctrl(&path).unwrap().value;
+            assert!((v - 0.5).abs() < 0.1 && (0.5 - v) * dy > 0.0, "multi={multi} {name} {v}");
+            for ev in ed.app.mouse_up(MouseButton::Left) {
+                ed.handle(&ev);
+            }
+            ed.sync();
+            assert_eq!(ed.model.pad[e], if multi { 1 } else { 0 });
+            if name == "VarianceKnob" {
+                assert!((ed.app.ctrl(&path).unwrap().value - v).abs() < 1e-5);
+                let model = Model::new(dreist_formats::Node::parse(&ed.model.doc.to_xml()).unwrap());
+                let pat = model.pattern(e, model.current_pattern(e));
+                assert!((pat.tracks[0].rand[1] - v).abs() < 1e-5);
+                assert_eq!(pat.tracks[1].rand[1], 0.5);
+                assert_eq!(pat.tracks[0].rand[0], 0.5);
+                ed.handle(&UiEvent::DoubleClicked { path: path.clone(), name: name.into() });
+            }
+            assert_eq!(ed.app.ctrl(&path).unwrap().value, 0.5);
+        }
+    }
+}
+
+/// Only the grid and lane controls are fingerprinted. Outside them the
+/// browser, disk names and user settings are machine dependent.
+#[test]
+fn multitrack_synthetic_frames() {
+    use dreist_gui::tiny_skia::IntRect;
+    use dreist_testkit::{Golden, fnv_bytes};
+    let mut golden = Golden::open("automation");
+    let mut count = 0;
+    for (w, h) in [dreist_gui::app::MIN_WINDOW, (1400, 850)] {
+        let mut ed = synthetic_pattern_editor();
+        let e = ed.model.engine;
+        ed.app.resize(w, h);
+        let grid = ed.app.root.path_of("PatternGrid").unwrap();
+        let left = ed.app.root.path_of("ControlsScrollView").unwrap();
+        ed.model.bank = 4;
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            for open in [true, false] {
+                pattern::LaneView { open, lanes: vec![2, 7, 5] }.save(&mut ed.model, 0);
+                ed.model.pattern_view[e].multi_scroll = pattern::MultiScroll::Bottom;
+                ed.sync();
+                let partial = ed.render_frame(scale).clone();
+                let full = ed.render(scale);
+                let lay = ed.pattern.as_ref().unwrap().layout(&ed.app, &ed.model).unwrap();
+                let (x, _) = ed.app.origin(&left);
+                let (gx, y) = ed.app.origin(&grid);
+                let rect = ed.app.ctrl(&grid).unwrap().rect;
+                let px = |v: i32| (v as f32 * scale).round() as i32;
+                let area = IntRect::from_ltrb(px(x), px(y), px(gx + rect.w), px(y + rect.h)).unwrap();
+                let frame = full.clone_rect(area).unwrap();
+                let patch = partial.clone_rect(area).unwrap();
+                let key = format!("{w}-{}-{open}", px(100));
+                let dir = std::env::temp_dir().join("dreist-automation");
+                if std::env::var_os("UPDATE_GOLDEN").is_some() || frame.data() != patch.data() {
+                    std::fs::create_dir_all(&dir).unwrap();
+                    frame.save_png(dir.join(format!("{key}.png"))).unwrap();
+                }
+                if frame.data() != patch.data() {
+                    let mut diff = frame.clone();
+                    for (a, b) in diff.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(patch.data().as_chunks::<4>().0) {
+                        if a == b {
+                            a.fill(0);
+                        }
+                    }
+                    diff.save_png(dir.join(format!("{key}-diff.png"))).unwrap();
+                    panic!("partial frame differs: {key}");
+                }
+                if open {
+                    let last = lay.graphs.last().unwrap();
+                    assert_eq!(lay.graphs.len(), ((rect.h as f32 / last.h).ceil() as usize).min(3));
+                    assert_eq!(last.slot, 0);
+                    assert_eq!(last.y + last.h, rect.h as f32);
+                    if w == 1400 {
+                        assert_eq!(lay.graphs.len(), 3);
+                    }
+                    for pair in lay.graphs.windows(2) {
+                        let row = (((y as f32 + pair[1].y + 0.5) * scale).floor()) as u32;
+                        let at = |x: i32, r| full.pixel(px(x) as u32, r).unwrap();
+                        let edge = at(gx + 7, row);
+                        if scale.fract() == 0.0 {
+                            assert_eq!(edge, at(x + 3, row), "{key}");
+                        }
+                        assert_ne!(at(x + 3, row), at(x + 3, row + 3), "{key}");
+                        assert_ne!(edge, at(gx + 7, row + 3), "{key}");
+                    }
+                } else {
+                    assert!(lay.graphs.is_empty());
+                }
+                golden.check(&key, fnv_bytes(frame.data()), &[]);
+                count += 1;
+            }
+        }
+    }
+    assert_eq!(count, 16);
+    golden.finish();
+}
+
+#[test]
+fn multitrack_scrollbar_and_wheel_share_coordinates() {
+    let mut ed = synthetic_pattern_editor();
+    ed.app.resize(dreist_gui::app::MIN_WINDOW.0, dreist_gui::app::MIN_WINDOW.1);
+    let e = ed.model.engine;
+    let grid = ed.app.root.path_of("PatternGrid").unwrap();
+    let bar = ed.app.root.path_of("VScrollBar").unwrap();
+    for track in [0, 1] {
+        pattern::LaneView { open: true, lanes: vec![0, 1, 2] }.save(&mut ed.model, track);
+    }
+    ed.sync();
+    let layout = |ed: &Editor| ed.pattern.as_ref().unwrap().layout(&ed.app, &ed.model).unwrap();
+    for value in [0.0, 0.2, 0.4, 0.7, 0.95, 1.0] {
+        ed.handle(&UiEvent::ValueChanged { path: bar.clone(), name: "VScrollBar".into(), id: 0, value });
+        let lay = layout(&ed);
+        for y in 0..ed.app.ctrl(&grid).unwrap().rect.h {
+            let y = y as f32;
+            assert_ne!(lay.hit(3.0, y).is_some(), lay.graph_at(y).is_some());
+        }
+    }
+    let bottom = layout(&ed);
+    assert_eq!(bottom.graphs.last().unwrap().slot, 0);
+    for dy in [1.0, -1.0] {
+        ed.handle(&UiEvent::Wheel { path: grid.clone(), overload: "PatternGrid".into(), dy, dx: 0.0 });
+        let lay = layout(&ed);
+        assert_eq!(lay.graphs.last().unwrap().y, bottom.graphs.last().unwrap().y + if dy > 0.0 { bottom.row_h } else { 0.0 });
+    }
+    ed.app.resize(1400, 850);
+    ed.model.pattern_view[e].v_zoom = 2.0;
+    ed.sync();
+    let last = *layout(&ed).graphs.last().unwrap();
+    assert_eq!(last.y + last.h, ed.app.ctrl(&grid).unwrap().rect.h as f32);
+}
+
+#[test]
+fn multitrack_pattern_menu_and_drag_keep_the_view() {
+    use pattern::LaneView;
+    let mut ed = synthetic_pattern_editor();
+    let e = ed.model.engine;
+    let view = LaneView { open: false, lanes: vec![2, 7, 5, 42] };
+    view.save(&mut ed.model, 0);
+    ed.sync();
+    let key = |ed: &Editor, n: usize| {
+        let mut path = ed.app.root.path_of("Selectors").unwrap();
+        path.extend(ed.app.ctrl(&path).unwrap().path_of(&format!("Key{n}")).unwrap());
+        path
+    };
+    let choose = |ed: &mut Editor, n: usize, action: &str, dest: Option<usize>| {
+        let path = key(ed, n);
+        let name = format!("Key{n}");
+        ed.handle(&UiEvent::RightClicked { path: path.clone(), name: name.clone() });
+        let menu = ed.app.menu.take().unwrap();
+        let index = menu.items.iter().position(|label| label == action).unwrap();
+        ed.handle(&UiEvent::MenuSelected { anchor: path.clone(), name: name.clone(), index });
+        if let Some(index) = dest {
+            ed.app.menu.take().unwrap();
+            ed.handle(&UiEvent::MenuSelected { anchor: path, name, index });
+        }
+    };
+    choose(&mut ed, 0, "Copy", None);
+    choose(&mut ed, 1, "Paste", None);
+    choose(&mut ed, 0, "Copy to... ▸", Some(2));
+    for n in [1, 2] {
+        pattern::set_current_pattern(&mut ed.model, e, n);
+        assert_eq!(LaneView::read(&ed.model, 0), view);
+    }
+    for (from, to, shift) in [(1, 3, false), (2, 4, true)] {
+        ed.app.mods.alt = true;
+        ed.app.mods.shift = shift;
+        ed.handle(&UiEvent::Dropped { from: key(&ed, from), to: key(&ed, to), x: 0.0, y: 0.0 });
+        ed.app.mods = Default::default();
+        assert_eq!(ed.model.current_pattern(e), to);
+        assert_eq!(LaneView::read(&ed.model, 0), view);
+        pattern::set_current_pattern(&mut ed.model, e, from);
+        assert_eq!(LaneView::read(&ed.model, 0).lanes.is_empty(), shift);
+    }
 }
