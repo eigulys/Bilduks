@@ -1,67 +1,103 @@
 # Bilduks fork changes
 
-Bilduks tracks `koeves/dreist` (`upstream`) and keeps fork-only behaviour in upstream files
-marked `// FORK(Bilduks): ...`. This ledger lists those deltas and what is still pending.
+Bilduks tracks `koeves/dreist` (`upstream`) and keeps fork-only behaviour in upstream files marked
+`// FORK(Bilduks): ...`. This ledger is the single list of the fork's deltas: what each one is, who
+owns it, what checks it and when it goes away.
 
-- Branch: `main` (fork commits on top of the `v0.8.0` merge, `4c0aafc`).
-  **Update this line on every upstream rebase.**
-- Check before a session: `git log --oneline upstream/main..HEAD` and the markers below.
-- **Shared upstream files touched by the fork** — expect rebase friction, re-verify each
-  `// FORK(Bilduks):` marker against the ledger row: `pattern.rs`, `patmenu.rs`,
-  `editor/dispatch.rs`, `window.rs`.
-- Commit hashes are not pinned here — use `git log --oneline upstream/main..HEAD`.
+## Baselines
+
+| Repository | Adopted upstream release | Base SHA |
+|---|---|---|
+| app (`upstream` = `koeves/dreist`) | v0.8.0 | `6678e6c750f8dc5666548fd66c953d9bb71c22cc` |
+| commons (`origin` = `koeves/dreist-commons`) | v0.11.0 | `5bb80a01442867bafca466a4ae0dcfbe3e08943f` |
+
+- Only these two base SHAs are pinned here. A delta's own commit is not: a squash merge leaves it
+  out of main's history. Find the work with `git log --oneline upstream/main..HEAD` and the markers
+  below, and compare code and tests rather than ancestry (`git merge-base --is-ancestor` proves
+  nothing after a squash).
+- Update the table when an upstream release is adopted, and re-verify every `// FORK(Bilduks):`
+  marker against its row.
+- Shared upstream files the fork touches — expect rebase friction: `pattern.rs`, `patmenu.rs`,
+  `editor/dispatch.rs`, `window.rs`, `browser.rs`, `.github/workflows/*`.
 
 ## Agent rules (summary — full policy in `AGENTS.md`)
 
 - Minimal diff surface in upstream files; no drive-by formatting or refactors.
 - Mark every fork-only block with `// FORK(Bilduks): <reason> — see FORK_CHANGES.md`.
-- Every fork delta gets a row in the table below; add an upstream-equivalent note when one exists.
+- Every fork delta gets a row below; an upstream equivalent goes in `Source` and `Remove when`.
 
-| Area | Files | What | Marker |
-|---|---|---|---|
-| Pattern View pad-name tab audition | `crates/dreist-editor/src/pattern.rs`, `crates/dreist-editor/src/tests.rs` | Left click on a track's pad-name header selects its pad; the silent zone (`[tab_left, divider]`) never previews, the active zone (`[divider, safety]`) sends one `PadHit` (0x3b) with velocity 1..127 on the press and `PadRelease` (0x3d) on the release. Divider derived from the label's left edge; `TrackHeader`/`TrackDivider` overloads; no `pads.rs` change. | `// FORK(Bilduks): velocity-sensitive pad preview — see FORK_CHANGES.md` |
-| Silent-zone hover cue | `crates/dreist-editor/src/pattern.rs`, `crates/dreist-editor/src/editor/dispatch.rs`, `crates/dreist-editor/src/window.rs`, `crates/dreist-editor/src/tests.rs` | Hover-only tint over `[tab_left, divider]`, pointer hand on the silent zone, existing `Cursor::LeftRight` on the active zone, divider brightening on the silent cue, tint kept through a silent-zone drag, pointer reconciliation on every frame. No at-rest change. | `// FORK(Bilduks): hover cue for silent zone — see FORK_CHANGES.md` |
-| Pattern View colour-label row wash | `crates/dreist-editor/src/pattern.rs`, `crates/dreist-editor/src/tests.rs` | The stock track right-click "Set colour label... ▸" still stores `PadColour` on the right-clicked row's pad (no new state; persistence/undo unchanged). The grid lane and the full name/control header read that same pad through the row's logical track: a tone-mapped label wash (linear-light ×0.55, hue/saturation preserved so bright and dark menu colours both read on the light panel) at 30% over the lane's beat shading and 42% over the row fill; header wash lifted to relative luminance ≥ 0.28 (dark text/controls ≥ 4.5:1 contrast). A passive `TrackColourTint` child sits below the silent-zone hover cue, controls and `TrackDivider`; lane tint sits under play column, steps, overlays and grid lines so fourth-column accents stay visible. Outline, layout and hit-testing unchanged; no label = no wash; clearing restores stock; vertical scrolling updates the child's track so the colour follows the logical row. | `// FORK(Bilduks): colour-label row wash — see FORK_CHANGES.md` |
-| Pattern View colour-label grid contrast | `crates/dreist-editor/src/pattern.rs`, `crates/dreist-editor/src/tests.rs` | On colour-labelled rows the vertical step separators and every-fourth-column beat accents are precomposited opaque theme colours derived from `colGridBar` towards `colStep` to contrast ≥ 1.7:1 (ordinary) and ≥ 2.6:1 (beat) against the row's darkest washed cell; beat accents are 2 px and all lines snap to whole-pixel left edges, clipped to the row. Grid lines sit above the tint and under the play column, steps and semantic overlays (shared layering fix: unlabelled rows keep stock line colours, only overlapping lines/steps/playhead order changes). Selected steps on labelled rows get a 1 px theme-ink outline so the light `colSelected` stays readable on every tint; velocity alpha and unselected step drawing stay unchanged. | `// FORK(Bilduks): colour-label grid contrast — see FORK_CHANGES.md` |
-| Pattern track right-click note | `crates/dreist-editor/src/patmenu.rs` | No functional fork delta: `PatMenu` keeps the stock track right-click menu (including "Set colour label... ▸" storing `PadColour` on the right-clicked row's pad); a comment notes that the pad-name tab audition lives in `PatternPanel`. | `// FORK(Bilduks): audition lives in PatternPanel — see FORK_CHANGES.md` |
+## Deltas
+
+| Area | Owner | Files | Delta | Test | Source | Remove when |
+|---|---|---|---|---|---|---|
+| Pad-name tab audition | `dreist-editor` | `pattern.rs`, `tests.rs` | A track's pad-name header selects the pad on its left part and previews it on its right: one `PadHit` with the press velocity (1..127), `PadRelease` on release, no replay while dragging. The divider follows the label's left edge; a 4 px buffer keeps the gain knob out. | `pattern_track_name_tab_previews_at_the_press_velocity`; the divider, missing-label, narrow-tab and velocity cases in `pattern.rs` | fork | upstream adds a header audition, or the feature is dropped |
+| Silent-zone hover cue | `dreist-editor` | `pattern.rs`, `editor/dispatch.rs`, `window.rs`, `tests.rs` | Hover-only tint and hand pointer over the silent zone, divider brightening, cue kept through a silent-zone drag and reconciled on every frame. No at-rest pixels. | `pattern_track_silent_zone_hover_cue` | fork | upstream adds the cue, or the audition goes |
+| Colour-label row wash | `dreist-editor` | `pattern.rs`, `tests.rs` | The pad's stored `PadColour` washes the row's step lane (30%) and its name/control header (42%), tone-mapped in linear light, header luminance ≥ 0.28; the tint follows the logical row on scroll. No label, no pixels. | `pattern_track_colour_label_tints_the_whole_row_and_header`; `pattern::colour_label_tests` | fork | upstream draws the label on the row |
+| Colour-label grid contrast | `dreist-editor` | `pattern.rs`, `tests.rs` | Labelled rows get precomposited line colours (ordinary ≥ 1.7:1, beat ≥ 2.6:1 against the darkest washed cell), 2 px beat accents, whole-pixel snapping, clipped to the row. Grid lines sit under the play column, steps and overlays on every row; selected steps on labelled rows get a 1 px ink outline. | `pattern::colour_label_tests`; the labelled/unlabelled line pixels in `tests.rs` | fork | upstream strengthens the grid contrast |
+| Track right-click note | `dreist-editor` | `patmenu.rs` | Comment only: the stock track menu is unchanged and the audition lives in `PatternPanel`. | none (no behaviour) | fork | the audition moves or goes |
+| Windows network drives | `dreist-editor` | `browser.rs` | `drives()` lists a mapped network drive through `GetDriveTypeW` without asking the share, so an unreachable mapping does not hold the first frame; two `cfg` variants of `drives()`, `mounts()` and the Linux test. | `drives_do_not_wait_for_unreachable_network_drives` (Windows); `drives_list_the_linux_mounts` (elsewhere) | fork | upstream lists drives without waiting for the share |
+| FL Studio preset extraction | `dreist-cli` | `Cargo.toml`, `src/flp.rs` | `dreist-flp`: one project or a recursive folder scan, extracts the legacy project documents from the FL chunk and validates them through `Project::from_node`. | `flp::tests`: plain document, the app's own escaped state, several instances, recursive case-insensitive scan | fork | upstream ships an extractor |
+| Python tool pins | `scripts` | `requirements.txt`, `.github/workflows/ci.yml` | `skia-python`, `fonttools` and `pillow` pinned in one file; CI installs that file instead of naming versions. | `uigen.py --check` in CI | fork | upstream pins the same file |
+| Dependency lock | workspace | `Cargo.lock` | `simd_cesu8` 1.2.1 where upstream locks 1.2.0. | `cargo deny --locked check`; `cargo test --locked` | fork | upstream bumps it |
+| Submodule source | repository | `.gitmodules` | `commons` comes from `eigulys/dreist-commons`, the fork that carries this app's fixes. | a clean recursive clone builds; `git -C commons rev-parse HEAD` equals `git ls-tree HEAD commons` | fork | never — the fork's commons |
+| Check and release flow | `.github` | `workflows/{ci,commits,platforms,release-on-main,dependabot-automerge}.yml`, `dependabot.yml` | `main` takes squash pull requests; the conventional check reads every PR title; `release-version`, the issue closing and the dev sync stay upstream's; a person releases by hand with a dry run; fork PRs run Windows, the Macs run in the release; Dependabot targets `main`. | a trial PR keeps its title and merges without a release; a dry run tags and publishes nothing | fork | never — the fork's flow |
+| Fork documentation | docs | `AGENTS.md`, `CONTRIBUTING.md`, `docs/COMPATIBILITY.md`, `docs/FEATURE_REVIEW.md`, `docs/audit/*` | The fork's flow, the compatibility plan, the feature checklist and the audit records. | docs only | fork | upstream text supersedes a section |
+| Commons regression tests | commons `dreist-engine` | `engine.rs`, `engine/messages.rs` | The host-loop turn-over cases (44.1 kHz / 128 BPM over 8 QN, 48 kHz / 120 BPM over 4 QN, reporting the loop range as the plugin does) and the layer modes reaching a loaded layer's live template and the document through the engine. | `cargo test -p dreist-engine --lib` | fork | upstream covers the same cases |
+
+## Adopted from upstream (no fork production delta)
+
+| Upstream change | What it fixes | Fork commit it replaces |
+|---|---|---|
+| commons `57e9976` (#176, `koeves/dreist#234`) | `host_loop_wrap` plays the first step when the host loop goes round | `f0dd6cc` (closed sequencer window) — dropped, the two designs place the same edge step in different windows |
+| commons `adaef76` (`feature/layer-mode-new-layer`, `koeves/dreist#248`) | the document mirror creates the layer node for a playback or choke pick | `f2e85e1` — identical production change, upstream's kept |
+| app v0.8.0 (`4c0aafc` merge) | song insert, CLI sample resolution, envelope overlays, Drag Edits, the bottom-up grid, relative sample paths, Windows RT fixes | `b587aae`, `4689394`, `288bb75`, `28688eb`, `527a95c`, `f650906`, `2fbf67f` |
+
+## Known gaps
+
+- **A host loop the engine is not told about.** `host_loop_wrap` runs only when `song.host_loop` is
+  set; `dreist-plugin` sets it from the host transport while playing. A host that jumps without
+  reporting its loop range still loses the step at the turn-over. Measured on commons v0.11.0 +
+  #176: the fork's engine test without `set_host_loop` counts 5 hits where 6 are due, and the pure
+  sequencer window loses the same step. The fork's closed-window fix covered it but conflicts with
+  #176 (both together: 1 pass of 4). Remove this row when upstream covers the unreported jump.
+- **The envelope handle test.** `envelope_curve_passes_through_its_handles` (attack, decay, hold,
+  release) went with the v0.8.0 merge; upstream's tests cover attack and `ui_regress` covers the
+  attack pixels. The decay/hold/release ends are still held in code (`corners`) without a test.
 
 ## Pending
 
-- `crates/dreist-editor/tests/golden/screens.txt` is stale for the Pattern View screens changed by the
-  audition/divider work. Regenerate on a machine with the demo content
+- `crates/dreist-editor/tests/golden/screens.txt` is stale for the Pattern View screens the
+  audition/divider work changed. Regenerate on a machine with the demo content
   (`$HOME/Documents/FXpansion/Geist2/Content/Geist2 Demo Factory/Presets/Hollow.geist`):
 
       UPDATE_GOLDEN=1 cargo test -p dreist-editor --lib screens_match_fingerprints
 
   Affected frames: `main`, `editor-tab-0`, `size-*-tab-0`, `resized-tab-0` and the modal/options-menu
-  frames that show Pattern View. The hover cue adds no pixels in the at-rest golden captures;
-  the divider/zone relocation is what changes those frames.
-- The colour-label row wash draws only when a pad has `PadColour`; the demo golden project has
-  none, so it adds no pixels to the screen goldens (none were regenerated for it).
-- The shared grid-line layering fix moves stock separators under the play column, steps and
-  overlays on every row, so golden frames that show overlapping steps or the play column can
-  change even without labels; regenerate with the command above on a machine with the demo
-  content (no goldens were regenerated here).
+  frames that show Pattern View. The hover cue adds no at-rest pixels; the divider/zone relocation
+  is what changes those frames.
+- The colour-label wash draws only when a pad has `PadColour`; the demo golden project has none, so
+  it adds no pixels to the screen goldens.
+- The shared grid-line layering fix moves stock separators under the play column, steps and overlays
+  on every row, so golden frames with overlapping steps or the play column can change without labels.
 
 ## Verification notes
 
-- `crates/dreist-editor/src/pattern.rs` (`pattern::colour_label_tests`): stored `PadColour`
-  parsing/targeting, every menu colour's header contrast and lane beat-shading/step contrast,
-  the luminance tone's hue and brightness order, per-row line contrast targets and beat >
-  ordinary hierarchy, active-step ink contrast across every tint, and pixel-aligned line
-  rectangles.
-- `crates/dreist-editor/src/tests.rs` (`pattern_track_colour_label_tints_the_whole_row_and_header`):
-  track-menu targeting, unchanged geometry/layout, complete immediate repaint, tint confined to
-  that row's header and lane, uncoloured rows untouched, selected/unselected distinction,
-  labelled-row separators/beat accents redrawn while unlabelled row lines stay stock,
-  scroll-followed logical row, and clearing back to stock.
+- `pattern::colour_label_tests`: stored `PadColour` parsing and targeting, every menu colour's header
+  contrast and lane beat-shading/step contrast, the luminance tone's hue and brightness order,
+  per-row line contrast targets and beat > ordinary hierarchy, active-step ink contrast across every
+  tint, pixel-aligned line rectangles.
+- `pattern_track_colour_label_tints_the_whole_row_and_header`: track-menu targeting, unchanged
+  geometry, complete immediate repaint, tint confined to that row, uncoloured rows untouched,
+  selected/unselected distinction, labelled-row separators redrawn while unlabelled lines stay stock,
+  scroll-followed logical row, clearing back to stock.
+- `behave_tests::playback_and_choke_menus_work_on_a_fresh_editor`: the pick is sent, stored and shown
+  on a fresh document without another control creating the layer first.
 - Visual check (2026-12-14, `Relapse.geist`): dark/bright/saturated/muted labels, selected and
-  unselected rows, active steps at several velocities, selected steps, long clipped name,
-  fourth-column accents, normal 1x and HiDPI 2x renders, before/after comparison, and the
-  silent-zone hover/divider on a coloured row.
+  unselected rows, active steps at several velocities, long clipped names, fourth-column accents,
+  1x and HiDPI 2x renders, before/after comparison, silent-zone hover/divider on a coloured row.
 
-## Dropped from this ledger (now tracked in `HANDOFF.md`)
+## Dropped from this ledger (tracked in `HANDOFF.md`)
 
-- Session state, bundle rebuild / install status, uncommitted working-tree notes — these are
-  machine-local and volatile, so they live in `HANDOFF.md` only. `FORK_CHANGES.md` stays
-  rebase-safe by describing code deltas and test baselines only.
+- Session state, bundle rebuild / install status, uncommitted working-tree notes — machine-local and
+  volatile, so they live in `HANDOFF.md` only. This ledger stays rebase-safe: code deltas and test
+  baselines.
