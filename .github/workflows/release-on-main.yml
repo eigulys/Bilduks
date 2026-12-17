@@ -1,17 +1,39 @@
 name: Release on main
 
-# Merging the release pull request (dev -> main) releases: the version comes
-# from the commits since the last tag (.github/release/next-version.sh; a
-# `Release-As: X.Y.Z` line in the pull request's body or a commit message
-# overrides it), the merge commit is tagged `vX.Y.Z` and release.yml
-# publishes it with the changelog section as its notes. Nothing is released
-# when no commit since the tag is releasable, and the run fails before
-# tagging when commons is not a dreist-commons release. Afterwards dev is
-# fast-forwarded to main (.github/release/sync-dev.sh), and the issues the
-# released pull requests close are closed (.github/release/close-issues.sh).
+# Upstream: merging the release pull request (dev -> main) releases. The
+# version comes from the commits since the last tag
+# (.github/release/next-version.sh; a `Release-As: X.Y.Z` line in the pull
+# request's body or a commit message overrides it), the merge commit is tagged
+# `vX.Y.Z` and release.yml publishes it with the changelog section as its
+# notes. Nothing is released when no commit since the tag is releasable, and
+# the run fails before tagging when commons is not a dreist-commons release.
+# Afterwards dev is fast-forwarded to main (.github/release/sync-dev.sh), and
+# the issues the released pull requests close are closed
+# (.github/release/close-issues.sh).
+#
+# This fork: work lands on main through squash pull requests, so a merge is
+# not a release. A person releases by hand — workflow_dispatch with main's
+# tip, a dry run by default (checks and builds, no tag, no publication). The
+# commons submodule must be a release tag of the repository .gitmodules
+# names, checked before anything is tagged.
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "The main commit to release (must be main's tip)"
+        required: true
+        type: string
+      dry_run:
+        description: "Check and build without tagging or publishing"
+        required: true
+        type: boolean
+        default: true
+      release_as:
+        description: "Version override X.Y.Z (optional)"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -22,12 +44,12 @@ concurrency:
 
 jobs:
   version:
-    # Upstream-only: main moves by release merge commits there, while this
-    # fork pushes its work to main and its commons is a fork commit (not a
-    # dreist-commons release tag), so the release gate below would fail on
-    # every push. Release the fork by hand instead: the Release workflow's
-    # workflow_dispatch with a tag.
-    if: github.repository == 'koeves/dreist'
+    # Upstream releases on the push to main; the fork only by hand. The fork's
+    # main moves by squash pull requests, so releasing every push would tag
+    # work that is not a release.
+    if: >-
+      (github.event_name == 'push' && github.repository == 'koeves/dreist')
+      || (github.event_name == 'workflow_dispatch' && github.repository != 'koeves/dreist')
     runs-on: ubuntu-24.04
     permissions:
       contents: write # the tag
@@ -40,13 +62,41 @@ jobs:
         with:
           fetch-depth: 0
           submodules: recursive
+          ref: main
+      - name: The chosen commit is main's tip
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          SHA: ${{ inputs.sha }}
+        run: |
+          tip=$(git rev-parse HEAD)
+          if [ "$SHA" != "$tip" ]; then
+            echo "::error::Asked to release $SHA, but main is at $tip. Dispatch on main and pass its tip."
+            exit 1
+          fi
+          pinned=$(git ls-tree HEAD commons | awk '{print $3}')
+          actual=$(git -C commons rev-parse HEAD)
+          if [ "$pinned" != "$actual" ]; then
+            echo "::error::commons is at $actual, the commit main names is $pinned."
+            exit 1
+          fi
       - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
         with:
           tool: git-cliff
       - name: The merged pull request's body
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[0].body // ""' > "$RUNNER_TEMP/pr-body.txt"
+      - name: The requested version
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          RELEASE_AS: ${{ inputs.release_as }}
+        run: |
+          if [ -n "$RELEASE_AS" ]; then
+            printf 'Release-As: %s\n' "$RELEASE_AS" > "$RUNNER_TEMP/pr-body.txt"
+          else
+            : > "$RUNNER_TEMP/pr-body.txt"
+          fi
       - name: Next version
         id: next
         env:
@@ -55,8 +105,22 @@ jobs:
       - name: commons is a dreist-commons release
         if: steps.next.outputs.tag != ''
         run: .github/release/check-commons.sh
-      - name: Tag the merge commit
+      - name: The tag names this commit or nothing
+        id: existing
         if: steps.next.outputs.tag != ''
+        env:
+          TAG: ${{ steps.next.outputs.tag }}
+        run: |
+          if tagged=$(git rev-parse --verify --quiet "refs/tags/$TAG^{commit}"); then
+            if [ "$tagged" != "$GITHUB_SHA" ]; then
+              echo "::error::$TAG already names $tagged, not $GITHUB_SHA. A tag is never moved."
+              exit 1
+            fi
+            echo "tagged=yes" >> "$GITHUB_OUTPUT"
+            echo "$TAG already names this commit; the release is updated, not duplicated."
+          fi
+      - name: Tag the commit
+        if: steps.next.outputs.tag != '' && inputs.dry_run != true && steps.existing.outputs.tagged != 'yes'
         env:
           TAG: ${{ steps.next.outputs.tag }}
           REPO: ${{ github.event.repository.name }}
@@ -72,7 +136,7 @@ jobs:
     uses: ./.github/workflows/release.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
-      upload: true
+      upload: ${{ inputs.dry_run != true }}
     permissions:
       contents: write
       id-token: write # release.yml's publish job: the attestation's signing certificate
@@ -82,9 +146,9 @@ jobs:
   issues:
     # The issues the released pull requests close ("Closes #N"): GitHub
     # ignores the keywords on pull requests into dev
-    # (.github/release/close-issues.sh).
+    # (.github/release/close-issues.sh). Upstream only.
     needs: [version, release]
-    if: needs.version.outputs.tag != '' && needs.release.result == 'success'
+    if: needs.version.outputs.tag != '' && needs.release.result == 'success' && github.repository == 'koeves/dreist'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -104,9 +168,9 @@ jobs:
     # dev follows main with the DEV_SYNC_KEY deploy key (the dev ruleset's
     # bypass): a fast-forward, or main merged into dev when dev has moved on;
     # a sync pull request only when that merge conflicts. Skipped while the
-    # secret is not set.
+    # secret is not set. Upstream only: the fork's main does not feed a dev.
     needs: [version, release]
-    if: always() && needs.version.result == 'success' && needs.release.result != 'failure' && needs.release.result != 'cancelled'
+    if: always() && needs.version.result == 'success' && needs.release.result != 'failure' && needs.release.result != 'cancelled' && github.repository == 'koeves/dreist'
     runs-on: ubuntu-24.04
     permissions:
       contents: write # the sync branch

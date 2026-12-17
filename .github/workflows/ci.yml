@@ -23,7 +23,9 @@ env:
 
 # Pull requests into dev run the fast checks (Linux); macOS (Apple Silicon and
 # Intel) and Windows run on the release pull request (into main) and in the
-# release. A skipped job counts as passed for the branch rules.
+# release. A skipped job counts as passed for the branch rules. This fork's
+# pull requests go into main: they run the Linux checks, the UI suite and
+# Windows (platforms.yml); the Macs run in the release and by hand.
 jobs:
   deny:
     # Known advisories, licences and crate sources of the dependencies
@@ -107,7 +109,7 @@ jobs:
 
   macos:
     needs: changes
-    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.base_ref == 'main')
+    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || (github.base_ref == 'main' && github.repository == 'koeves/dreist'))
     # The plugin and app link AppKit: lint, test and build them on macOS,
     # with the shared crates' tests against Dreist's assets.
     runs-on: macos-15
@@ -146,7 +148,7 @@ jobs:
 
   macos-intel:
     needs: changes
-    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.base_ref == 'main')
+    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || (github.base_ref == 'main' && github.repository == 'koeves/dreist'))
     # The suite on Intel (x86_64): the macOS builds are universal.
     runs-on: macos-15-intel
     env:

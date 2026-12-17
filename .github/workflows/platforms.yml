@@ -5,7 +5,9 @@ name: Platforms
 # bundles (commons tools/smoke.sh: the CLAP and VST3 load and activate, the
 # standalone app starts, opens its window and runs its audio, and quits
 # cleanly; the Audio Unit passes auval on macOS). Runs on the release pull
-# request (into main) once it is ready for review, and by hand.
+# request (into main) once it is ready for review, and by hand. This fork's
+# pull requests run Windows only; every system runs by hand and in the
+# release.
 on:
   pull_request:
     branches: [main]
@@ -31,18 +33,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-15
-            name: macOS-AppleSilicon
-            arch: arm64
-          - os: macos-15-intel
-            name: macOS-Intel
-            arch: x86_64
-          - os: windows-latest
-            name: Windows
-          - os: ubuntu-24.04
-            name: Linux
-    name: platform (${{ matrix.name }})
+        # Upstream and by hand: every system. This fork's pull requests: Windows.
+        os: ${{ (github.event_name != 'pull_request' || github.repository == 'koeves/dreist') && fromJSON('["macos-15", "macos-15-intel", "windows-latest", "ubuntu-24.04"]') || fromJSON('["windows-latest"]') }}
+    name: platform (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     defaults:
@@ -72,7 +65,7 @@ jobs:
           cargo test --locked -p dreist-editor --lib ui_regress -- --ignored
       - name: Build (macOS)
         if: runner.os == 'macOS'
-        run: scripts/build.sh --arch ${{ matrix.arch }}
+        run: scripts/build.sh --arch ${{ matrix.os == 'macos-15-intel' && 'x86_64' || 'arm64' }}
       - name: Build (Windows)
         if: runner.os == 'Windows'
         run: scripts/build-windows.sh
@@ -89,7 +82,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: ui-failures-${{ matrix.name }}
+          name: ui-failures-${{ matrix.os }}
           path: ui-failures
           retention-days: 7
           if-no-files-found: ignore
