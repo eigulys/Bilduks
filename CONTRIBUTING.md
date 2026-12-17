@@ -33,6 +33,8 @@ python3 scripts/uigen/uigen.py --check
 
 - **Python**: `python3 -m pip install -r scripts/requirements.txt` once, for the generated assets check.
 - **CI**: a pull request runs `deny`, `checks` and `linux-build` (builds, tests and bundles on Linux), `ui` (the UI regression suite) and `platforms` on Windows (the release build, the suite and the bundle smoke test). The Macs run in the release and by hand.
+- **Hygiene**: `cargo xtask hygiene` (CI runs it on every pull request) reports conflict copies, same-content duplicates, temporary and personal files, attachments over 1 MiB and fork deltas without a ledger row. It changes nothing.
+- **Upstream watch**: `upstream-report.yml` runs weekly and by hand; locally `python3 scripts/upstream_report.py --out target/upstream-report.md`.
 - **Docs only**: a pull request that changes only Markdown skips the build and test jobs. A skipped job counts as passed.
 - **CodeQL**: runs on every pull request into `dev` and `main`.
 - **Goldens**: `commons/crates/*/tests/golden/` and `crates/dreist-editor/tests/golden/screens.txt` stay identical unless a change means to alter them.

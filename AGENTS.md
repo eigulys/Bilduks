@@ -75,6 +75,8 @@ findings through an issue and a PR, dismiss false positives with the reason.
     cargo fmt --all --check
     python3 -m pip install -r scripts/requirements.txt   # once, for uigen.py --check
     cargo test -p dreist-editor --lib ui_regress -- --ignored   # UI regression suite
+    cargo xtask hygiene               # conflict copies, duplicates, personal files, large attachments, unexplained deltas
+    python3 scripts/upstream_report.py --out target/upstream-report.md   # what upstream published since the baselines
     commons/tools/smoke.sh Dreist     # built bundles: plugins load and activate, the app starts and quits (xvfb-run on Linux)
 
 The UI regression suite (`crates/dreist-editor/src/ui_regress.rs`, commons `dreist_gui::uicheck`) runs on
@@ -110,7 +112,8 @@ on macOS.
   data. macOS specifics behind `cfg(target_os = "macos")` with a fallback; paths via
   `dreist_formats::paths`.
 - New build or check tooling goes in `xtask`; Python under `scripts/` stays for what draws generated
-  assets (`uigen`, `icon`) and for the UI and load harnesses (`ui-harness`, `plugincheck`).
+  assets (`uigen`, `icon`) and for the UI, load and upstream harnesses (`ui-harness`, `plugincheck`,
+  `upstream_report`).
 
 ## UI
 
