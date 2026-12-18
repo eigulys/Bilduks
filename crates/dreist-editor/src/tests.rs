@@ -1919,7 +1919,7 @@ fn pattern_track_colour_label_tints_the_whole_row_and_header() {
     assert_ne!(px(&base, gx1, gy1), px(&full, gx1, gy1), "the grid lane is tinted");
     assert_eq!(px(&base, ox0 as f32 + 2.0, oy0 as f32 + 2.0), px(&full, ox0 as f32 + 2.0, oy0 as f32 + 2.0), "the uncoloured row's header is unchanged");
     assert_eq!(px(&base, gx0, gy0), px(&full, gx0, gy0), "the uncoloured row's lane is unchanged");
-    // The whole change stays inside the coloured row's header and lane.
+    // The shared bottom rule must also contrast with the tinted row.
     let w = base.width() as i32;
     let (rw1, rh1) = (ed.app.ctrl(&row1).unwrap().rect.w, ed.app.ctrl(&row1).unwrap().rect.h);
     let gw = ed.app.ctrl(&grid).unwrap().rect.w;
@@ -1932,16 +1932,14 @@ fn pattern_track_colour_label_tints_the_whole_row_and_header() {
         }
         let (x, y) = (i as i32 % w, i as i32 / w);
         let in_header = x >= ox1 && x < ox1 + rw1 && y >= oy1 && y < oy1 + rh1;
-        let in_lane = x >= gx && x < gx + gw && y >= grid_row1 && y < grid_row1 + lay.row_h as i32;
+        let in_lane = x >= gx && x < gx + gw && y >= grid_row1 && y <= grid_row1 + lay.row_h as i32;
         let in_view = x >= view.x && x < gx + gw && y >= view.y && y < view.y + view.h;
         if in_view && !in_header && !in_lane {
             outside += 1;
         }
     }
     assert_eq!(outside, 0, "the tint stays inside the coloured row's header and lane (columns {gx}+{gw})");
-    // The labelled row's step separators are redrawn with the contrast
-    // treatment, the beat accent differs from an ordinary separator, and
-    // the unlabelled row's lines keep their stock pixels.
+    // Both rows show distinct grid lines and a wider fourth-step accent.
     let line_x = |step: usize| gx as f32 + lay.step_x(step).round();
     let (beat_x, step_x) = (line_x(4), line_x(5));
     let y1 = grid_row1 as f32 + lay.row_h * 0.5;
@@ -1949,8 +1947,20 @@ fn pattern_track_colour_label_tints_the_whole_row_and_header() {
     assert_ne!(px(&base, step_x, y1), px(&full, step_x, y1), "the labelled row's step separator is redrawn");
     assert_ne!(px(&full, beat_x, y1), px(&full, step_x, y1), "the beat accent differs from an ordinary separator");
     let y0 = gy as f32 + lay.row_y(lay.row_of(track0)) + lay.row_h * 0.5;
-    assert_eq!(px(&base, beat_x, y0), px(&full, beat_x, y0), "the unlabelled row's beat accent is unchanged");
-    assert_eq!(px(&base, step_x, y0), px(&full, step_x, y0), "the unlabelled row's step separator is unchanged");
+    for y in [y0, y1] {
+        let ordinary = px(&full, step_x, y);
+        let accent = px(&full, beat_x, y);
+        assert!(ordinary.green() < px(&full, step_x + 3.0, y).green());
+        assert!(accent.green() < ordinary.green());
+        assert_eq!(px(&full, beat_x + 1.0, y), accent);
+        assert_ne!(px(&full, step_x + 1.0, y), ordinary);
+    }
+    for y in [grid_row1 as f32, grid_row1 as f32 + lay.row_h] {
+        let line = px(&full, step_x + 4.0, y);
+        for side in [-2.0, 2.0] {
+            assert!(line.green() < px(&full, step_x + 4.0, y + side).green());
+        }
+    }
     // Selection stays distinguishable from the label colour.
     ed.model.pad[e] = track1;
     ed.sync();
@@ -2328,6 +2338,73 @@ fn effect_chain_shows_six_slots() {
     let fx = crate::fxchain::effects(&ed.model, crate::fxchain::Target::Layer(ed.model.engine, ed.model.pad[ed.model.engine], ed.model.layer[ed.model.engine]));
     assert_eq!(fx.iter().map(|f| f.0).collect::<Vec<_>>(), [2], "the effect went into slot 2");
     assert_eq!(adds(&ed).len(), 5);
+}
+
+#[test]
+fn last_step_survives_a_one_cell_trim_at_every_scale() {
+    let themes = dreist_gui::Skin::themes();
+    assert!(!themes.is_empty());
+    for theme in themes {
+        check_one_cell_trim(&theme);
+    }
+}
+
+fn check_one_cell_trim(theme: &str) {
+    use dreist_gui::app::MouseKind;
+    let mut model = Model::new(project::new_document());
+    let e = model.engine;
+    let cur = model.current_pattern(e);
+    let pat = model.engine_mut(e).child_mut_or_insert("StepPattern", &format!("StepPattern{cur}"));
+    let tr = pat.child_mut_or_insert("Track", "Track0");
+    tr.set("TrackLength", 16);
+    for st in [2, 15] {
+        tr.child_mut_or_insert("Step", &format!("Step{st}")).set("State", true).set("Velocity", 1.0);
+    }
+    model.pad_mut(e, 1).set("PadColour", "8, 87, 94, 255");
+    model.steps[e] = Some(3);
+    let mut ed = Editor::new(theme, model).unwrap();
+    ed.sync();
+    ed.pattern.as_mut().unwrap().selection.insert((0, 2));
+    let grid = ed.app.root.path_of("PatternGrid").unwrap();
+    let (gx, gy) = ed.app.origin(&grid);
+    let w = ed.app.ctrl(&grid).unwrap().rect.w as f32;
+    let lay = ed.pattern.as_ref().unwrap().layout(&ed.app, &ed.model).unwrap();
+    let y = lay.row_y(lay.row_of(0));
+    let x = lay.step_x(15);
+    let drag = |ed: &mut Editor, from, to| {
+        for (kind, x) in [(MouseKind::Down, from), (MouseKind::Drag, to), (MouseKind::Up, to)] {
+            ed.handle(&UiEvent::Mouse { path: grid.clone(), overload: "PatternGrid".into(), kind, x, y: y + 3.0 });
+        }
+        ed.sync();
+    };
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let pixel = |frame: &dreist_gui::tiny_skia::Pixmap, dx: f32, dy: f32| frame.pixel(((gx as f32 + dx) * scale).floor() as u32, ((gy as f32 + y + dy) * scale).floor() as u32).unwrap();
+        let mid = lay.row_h * 0.5;
+        let before = ed.render(scale);
+        let hit = pixel(&before, x + lay.step_w * 0.5, mid);
+        assert!(hit.green() < 80);
+        let centre = |st| pixel(&before, lay.step_x(st) + lay.step_w * 0.5, mid);
+        assert_ne!(centre(2), hit, "{theme} selected and ordinary hit at {scale}");
+        assert_ne!(centre(2), centre(3), "{theme} selected hit and play column at {scale}");
+        assert_ne!(centre(3), centre(1), "{theme} play column and empty cell at {scale}");
+        for row in [0.0, -lay.row_h] {
+            let at = |st| pixel(&before, lay.step_x(st).round() + 0.5, row + mid).green();
+            assert!(at(4) < at(5) && at(5) < pixel(&before, lay.step_x(5) + 4.0, row + mid).green(), "vertical rules at {scale}");
+            assert!(pixel(&before, lay.step_x(5) + 4.0, row + 0.5).green() < pixel(&before, lay.step_x(5) + 4.0, row + mid).green(), "horizontal rule at {scale}");
+        }
+        drag(&mut ed, w - 5.0, x + 2.0);
+        assert_eq!(ed.model.pattern(e, cur).tracks[0].length, 15);
+        let short = ed.render(scale);
+        let grey: Vec<_> = (12..lay.step_w as i32 - 2).map(|d| pixel(&short, x + d as f32, mid)).collect();
+        assert!(grey.iter().all(|p| p.red().abs_diff(p.blue()) < 6 && p.green() > 90));
+        assert!(grey.iter().any(|p| p.green() < 170) && grey.iter().any(|p| p.green() > 180), "hatching at {scale}");
+        assert!(pixel(&short, x + 5.0, lay.row_h.min(15.0) * 0.5).green() < 90, "marker above hatching");
+        drag(&mut ed, x + 4.0, w - 1.0);
+        let track = &ed.model.pattern(e, cur).tracks[0];
+        assert_eq!(track.length, 16);
+        assert!(track.steps[15].on);
+        assert_eq!(pixel(&ed.render(scale), x + lay.step_w * 0.5, mid), hit);
+    }
 }
 
 #[test]
@@ -3231,9 +3308,8 @@ fn convert_timing_through_messages() {
     assert!(want.tracks.iter().any(|t| t.steps.iter().any(|s| s.on)));
 }
 
-/// The pattern grid as the original draws it: every 4th track's top line in
-/// full `colGridBar`, the others at α0.35, and the play column on the
-/// first step while stopped.
+/// Every fourth track has a stronger top rule. The play column rests
+/// on the first step when stopped.
 #[test]
 fn pattern_grid_groups_tracks_and_shows_the_play_column() {
     let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
@@ -3249,12 +3325,13 @@ fn pattern_grid_groups_tracks_and_shows_the_play_column() {
         ed.render_frame(1.0).clone()
     };
     let cell = |track: usize, step: usize| ((r.x as f32 + lay.step_x(step) + lay.step_w / 2.0) as u32, (r.y as f32 + lay.row_y(lay.row_of(track)) + lay.row_h / 2.0) as u32);
-    let top = |track: usize| ((r.x as f32 + lay.step_x(1) + lay.step_w / 2.0) as u32, (r.y as f32 + lay.row_y(lay.row_of(track)).round() - 1.0) as u32);
+    let top = |track: usize| ((r.x as f32 + lay.step_x(1) + lay.step_w / 2.0) as u32, (r.y as f32 + lay.row_y(lay.row_of(track)).round()) as u32);
     let px = shot(&mut ed);
     let at = |(x, y): (u32, u32)| px.pixel(x, y).unwrap();
     // Tracks 4 and 8 (the 4th and 8th) close a group of four.
     assert_eq!(at(top(first + 3)), at(top(first + 7)));
-    assert_ne!(at(top(first + 3)), at(top(first + 2)), "group line in full colour");
+    assert!(at(top(first + 3)).green() < at(top(first + 2)).green(), "group line is darker");
+    assert!(at(top(first + 2)).green() < at(cell(first + 2, 1)).green(), "ordinary line is visible");
     assert_eq!(at(top(first + 2)), at(top(first + 1)));
     // Stopped: the play column sits on step 1.
     assert_ne!(at(cell(first + 5, 0)), at(cell(first + 5, 1)), "play column on the first step");

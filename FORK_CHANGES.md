@@ -37,7 +37,7 @@ owns it, what checks it and when it goes away.
 | Pad-name tab audition | `dreist-editor` | `crates/dreist-editor/src/pattern.rs`, `crates/dreist-editor/src/tests.rs` | A track's pad-name header selects the pad on its left part and previews it on its right: one `PadHit` with the press velocity (1..127), `PadRelease` on release, no replay while dragging. The divider follows the label's left edge; a 4 px buffer keeps the gain knob out. | `pattern_track_name_tab_previews_at_the_press_velocity`; the divider, missing-label, narrow-tab and velocity cases in `pattern.rs` | fork | upstream adds a header audition, or the feature is dropped |
 | Silent-zone hover cue | `dreist-editor` | `crates/dreist-editor/src/pattern.rs`, `crates/dreist-editor/src/editor/dispatch.rs`, `crates/dreist-editor/src/window.rs`, `crates/dreist-editor/src/tests.rs` | Hover-only tint and hand pointer over the silent zone, divider brightening, cue kept through a silent-zone drag and reconciled on every frame. No at-rest pixels. | `pattern_track_silent_zone_hover_cue` | fork | upstream adds the cue, or the audition goes |
 | Colour-label row wash | `dreist-editor` | `crates/dreist-editor/src/pattern.rs`, `crates/dreist-editor/src/tests.rs` | The pad's stored `PadColour` washes the row's step lane (30%) and its name/control header (42%), tone-mapped in linear light, header luminance ≥ 0.28; the tint follows the logical row on scroll. No label, no pixels. | `pattern_track_colour_label_tints_the_whole_row_and_header`; `pattern::colour_label_tests` | fork | upstream draws the label on the row |
-| Colour-label grid contrast | `dreist-editor` | `crates/dreist-editor/src/pattern.rs`, `crates/dreist-editor/src/tests.rs` | Labelled rows get precomposited line colours (ordinary ≥ 1.7:1, beat ≥ 2.6:1 against the darkest washed cell), 2 px beat accents, whole-pixel snapping, clipped to the row. Grid lines sit under the play column, steps and overlays on every row; selected steps on labelled rows get a 1 px ink outline. | `pattern::colour_label_tests`; the labelled/unlabelled line pixels in `tests.rs` | fork | upstream strengthens the grid contrast |
+| Grid contrast and short tracks | `dreist-editor` | `crates/dreist-editor/src/pattern.rs`, `crates/dreist-editor/src/tests.rs`, `crates/dreist-editor/tests/golden/automation.txt`, `crates/dreist-editor/tests/golden/automation-linux.txt` | The grid uses opaque rules on plain and tinted tracks, with a darker rule every fourth step and track. Grey hatching hides steps past the length marker until the track is extended. | `pattern::colour_label_tests`, `last_step_survives_a_one_cell_trim_at_every_scale`, `multitrack_synthetic_frames` | fork E2 | upstream covers both axes and short tracks |
 | Track right-click note | `dreist-editor` | `crates/dreist-editor/src/patmenu.rs` | Comment only: the stock track menu is unchanged and the audition lives in `PatternPanel`. | none (no behaviour) | fork | the audition moves or goes |
 | Playback and choke on a fresh editor | `dreist-editor` | `crates/dreist-editor/src/behave_tests.rs` | The editor regression test for the layer-mode pick: sent, stored and shown without another control creating the layer first. The production fix is upstream's (below). | `playback_and_choke_menus_work_on_a_fresh_editor` | fork test for `koeves/dreist#248` | upstream's `ui_regress` case covers the same path |
 | Windows network drives | `dreist-editor` | `crates/dreist-editor/src/browser.rs` | `drives()` lists a mapped network drive through `GetDriveTypeW` without asking the share, so an unreachable mapping does not hold the first frame; two `cfg` variants of `drives()`, `mounts()` and the Linux test. | `drives_do_not_wait_for_unreachable_network_drives` (Windows); `drives_list_the_linux_mounts` (elsewhere) | fork | upstream lists drives without waiting for the share |
@@ -84,8 +84,7 @@ owns it, what checks it and when it goes away.
   is what changes those frames.
 - The colour-label wash draws only when a pad has `PadColour`; the demo golden project has none, so
   it adds no pixels to the screen goldens.
-- The shared grid-line layering fix moves stock separators under the play column, steps and overlays
-  on every row, so golden frames with overlapping steps or the play column can change without labels.
+- Separators sit above the play column and hatching, below the steps and length markers.
 
 ## Verification notes
 
@@ -95,7 +94,7 @@ owns it, what checks it and when it goes away.
   tint, pixel-aligned line rectangles.
 - `pattern_track_colour_label_tints_the_whole_row_and_header`: track-menu targeting, unchanged
   geometry, complete immediate repaint, tint confined to that row, uncoloured rows untouched,
-  selected/unselected distinction, labelled-row separators redrawn while unlabelled lines stay stock,
+  selected/unselected distinction, shared boundaries and beat accents on both kinds of row,
   scroll-followed logical row, clearing back to stock.
 - `behave_tests::playback_and_choke_menus_work_on_a_fresh_editor`: the pick is sent, stored and shown
   on a fresh document without another control creating the layer first.

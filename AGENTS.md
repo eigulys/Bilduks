@@ -23,11 +23,11 @@ dreist-commons, Dreist specifics here.
   names; release commons first (CONTRIBUTING.md).
 - Pull requests: a draft while longer work is in progress, marked ready once its testing is done; short
   work goes from a local branch straight to a ready pull request.
-- After any code change here or in commons, rebuild and reinstall the VST3
-  (`scripts/build.sh --install`, or copy `target/bundled/Dreist.vst3` to
-  `~/Library/Audio/Plug-Ins/VST3`; on Windows `scripts/build-windows.sh` then
-  `target/bundled/install.ps1`, which needs administrator rights for `Program Files`) and say which
-  commit is installed.
+- After code changes here or in commons on Windows, run `scripts/build-windows.sh` and leave the
+  package in `target/bundled/` for the user to install. Report both source commits and distinguish
+  the built VST3 from the installed one. Only install on explicit request, after backing up the
+  installed bundle, and verify the installed binary against the build.
+- On macOS, rebuild and reinstall the VST3 with `scripts/build.sh --install` and report the installed commit.
 
 ## Crates
 
