@@ -3308,9 +3308,8 @@ fn convert_timing_through_messages() {
     assert!(want.tracks.iter().any(|t| t.steps.iter().any(|s| s.on)));
 }
 
-/// The pattern grid as the original draws it: every 4th track's top line in
-/// full `colGridBar`, the others at α0.35, and the play column on the
-/// first step while stopped.
+/// Every fourth track has a stronger top rule. The play column rests
+/// on the first step when stopped.
 #[test]
 fn pattern_grid_groups_tracks_and_shows_the_play_column() {
     let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
@@ -3326,12 +3325,13 @@ fn pattern_grid_groups_tracks_and_shows_the_play_column() {
         ed.render_frame(1.0).clone()
     };
     let cell = |track: usize, step: usize| ((r.x as f32 + lay.step_x(step) + lay.step_w / 2.0) as u32, (r.y as f32 + lay.row_y(lay.row_of(track)) + lay.row_h / 2.0) as u32);
-    let top = |track: usize| ((r.x as f32 + lay.step_x(1) + lay.step_w / 2.0) as u32, (r.y as f32 + lay.row_y(lay.row_of(track)).round() - 1.0) as u32);
+    let top = |track: usize| ((r.x as f32 + lay.step_x(1) + lay.step_w / 2.0) as u32, (r.y as f32 + lay.row_y(lay.row_of(track)).round()) as u32);
     let px = shot(&mut ed);
     let at = |(x, y): (u32, u32)| px.pixel(x, y).unwrap();
     // Tracks 4 and 8 (the 4th and 8th) close a group of four.
     assert_eq!(at(top(first + 3)), at(top(first + 7)));
-    assert_ne!(at(top(first + 3)), at(top(first + 2)), "group line in full colour");
+    assert!(at(top(first + 3)).green() < at(top(first + 2)).green(), "group line is darker");
+    assert!(at(top(first + 2)).green() < at(cell(first + 2, 1)).green(), "ordinary line is visible");
     assert_eq!(at(top(first + 2)), at(top(first + 1)));
     // Stopped: the play column sits on step 1.
     assert_ne!(at(cell(first + 5, 0)), at(cell(first + 5, 1)), "play column on the first step");
